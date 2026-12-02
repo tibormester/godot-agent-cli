@@ -13,4 +13,5 @@ dist/
 .gdli/
 screenshots/
 *.webp
+!/addons/gdli_plugin_example/docs/assets/demo-*.webp
 *.png.tmp

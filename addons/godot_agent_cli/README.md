@@ -1,17 +1,35 @@
 # Godot Agent CLI
 
-Godot Agent CLI is an agent-facing Godot 4 addon plus a dependency-free Node.js client.
+GDLI connects your terminal or coding agent to the Godot editor and running game. Inspect scene nodes, send player input, and compare the scene before and after an action.
 
-- CLI manual: `cli/README.md`
-- Plugin authoring guide: `cli/docs/PLUGINS.md`
-- Bundled Codex skills: `skills/`
-- Example plugin and demo scene: `res://addons/gdli_plugin_example/demo/main.tscn`
+## Get started
 
-From a project that has this addon installed:
+With Node.js 18 or later, run these commands in the Godot 4 project folder that contains `project.godot`.
 
 ```sh
-node addons/godot_agent_cli/cli/bin/gdli.js launch
-node addons/godot_agent_cli/cli/bin/gdli.js check
+npm install --global godot-agent-cli
+gdli install .
 ```
 
-When installed as an npm package, use the `gdli` binary directly.
+In **Project → Project Settings → Plugins**, enable **Godot Agent CLI**. Open a saved scene in Godot, then inspect it from your terminal.
+
+```sh
+gdli status
+gdli inspect --editor --depth 1
+```
+
+Look for `editor: up` in the status output. Read `.` for the scene root and the other entries for its immediate children. Each has a node reference you can use in later commands.
+
+If you installed the add-on through the Godot Asset Library, enable it and use the bundled client from the same project folder. [Godot Asset Library listing](https://godotengine.org/asset-library/asset/5295)
+
+```sh
+node addons/godot_agent_cli/cli/bin/gdli.js inspect --editor --depth 1
+```
+
+## Documentation
+
+| Guide | In the installed add-on | On GitHub |
+| --- | --- | --- |
+| Inspect, playtest, and debug | [CLI manual](cli/README.md) | [Read online](https://github.com/tibormester/godot-agent-cli/blob/main/addons/godot_agent_cli/cli/README.md) |
+| Add a command for your game | [Plugin guide](cli/docs/PLUGINS.md) | [Read online](https://github.com/tibormester/godot-agent-cli/blob/main/addons/godot_agent_cli/cli/docs/PLUGINS.md) |
+| Give a coding agent a workflow | [Agent skills](skills/) | [Browse skills](https://github.com/tibormester/godot-agent-cli/tree/main/addons/godot_agent_cli/skills) |
