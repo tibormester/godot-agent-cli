@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { killTracked } = require('../src/processes');
 const { send, projectRoot, probe, resolvePorts } = require('../src/client');
 const { fetchRegistry, matchVerb, resolvePort, clientErr, resetPorts } = require('../src/router');
 const launch = require('../src/launch');
@@ -77,7 +77,14 @@ function parseGlobals(argv) {
       case '--editor': opts.editor = true; break;
       case '--all':
       case '--both': opts.all = true; break;
-      case '--port': opts.port = parseInt(argv[++i], 10); break;
+      case '--port': {
+        const value = argv[++i];
+        if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 65535) {
+          throw clientErr('--port expects an integer from 1 to 65535');
+        }
+        opts.port = Number(value);
+        break;
+      }
       case '--in-editor': opts.inEditor = true; break;
       case '--godot': opts.godot = argv[++i]; break;
       case '--scene': opts.scene = argv[++i]; break;
@@ -120,22 +127,16 @@ async function autoLaunch(mode, opts, headless) {
   logSession(headless ? `${mode} (headless)` : mode);
   const r = await launch.launch({ ...opts, editor: mode === 'editor', game: mode === 'game', headless });
   if (r.ok === false || !r.port) {
+    if (headless && r.pid) {
+      const root = projectRoot(opts.cwd);
+      await killTracked(root, mode, r.pid);
+      const log = path.join(root, '.gdli', `launch-${mode}.log`);
+      throw clientErr(`headless ${mode} did not become ready. PID ${r.pid} has exited (check ${log})`);
+    }
     throw clientErr(`auto-launch (${mode}${headless ? ', headless' : ''}) failed: ${r.line}`);
   }
   resetPorts();
   return r;
-}
-
-function teardownLaunched(r, mode, opts) {
-  return async () => {
-    if (r && r.pid) {
-      try { execFileSync('taskkill', ['/PID', String(r.pid), '/T', '/F'], { stdio: 'ignore' }); } catch (e) {}
-      const root = projectRoot(opts.cwd);
-      try { fs.unlinkSync(path.join(root, '.gdli', `${mode}.pid`)); } catch (e) {}
-      return;
-    }
-    try { await launch.kill({ cwd: opts.cwd, [mode]: true }); } catch (e) {}
-  };
 }
 
 // Guarantee an instance is available to serve this run. Returns a teardown fn (to stop a one-shot
@@ -152,7 +153,7 @@ async function ensureInstance(rest, opts) {
     const mode = autoLaunchMode(rest, opts);
     const r = await autoLaunch(mode, opts, true);
     if (!opts.json) process.stderr.write(`(spawned a headless ${mode} for this command; stopping it after)\n`);
-    return teardownLaunched(r, mode, opts);
+    return () => killTracked(projectRoot(opts.cwd), mode, r.pid);
   }
 
   if (existing) return null;
@@ -161,7 +162,7 @@ async function ensureInstance(rest, opts) {
   if (defaultsToHeadless(rest, opts)) {
     const r = await autoLaunch(mode, opts, true);
     if (!opts.json) process.stderr.write(`(spawned a headless ${mode} for eval; stopping it after)\n`);
-    return teardownLaunched(r, mode, opts);
+    return () => killTracked(projectRoot(opts.cwd), mode, r.pid);
   }
 
   await autoLaunch(mode, opts, false);
@@ -187,8 +188,9 @@ async function handleHelp(rest, opts) {
   const verbName = rest.join(' ');
   let registry = null;
   try {
-    registry = await fetchRegistry(timing.sendOptions(opts, 'auto'));
+    registry = await fetchRegistry(timing.sendOptions(opts, 'auto'), opts.port);
   } catch (e) {
+    if (opts.port != null) throw e;
     // no instance: static usage only
     fmt.printLine(fmt.STATIC_USAGE, opts.json, { usage: 'offline' });
     return 0;
@@ -206,15 +208,19 @@ async function handleHelp(rest, opts) {
   return 0;
 }
 
-async function handleVerbs(opts) {
-  const teardown = await ensureInstance(['verbs'], opts);
+async function withInstance(rest, opts, action) {
+  const teardown = await ensureInstance(rest, opts);
   try {
-    const registry = await fetchRegistry(timing.sendOptions(opts, 'auto'));
-    fmt.printLine(fmt.renderRegistry(registry), opts.json, registry);
-    return 0;
+    return await action();
   } finally {
     if (teardown) await teardown();
   }
+}
+
+async function handleVerbs(opts) {
+  const registry = await withInstance(['verbs'], opts, () => fetchRegistry(timing.sendOptions(opts, 'auto'), opts.port));
+  fmt.printLine(fmt.renderRegistry(registry), opts.json, registry);
+  return 0;
 }
 
 function extractFlagValue(tokens, flag) {
@@ -224,13 +230,8 @@ function extractFlagValue(tokens, flag) {
   return '';
 }
 
-async function handleScreenshot(tokens, port, opts) {
+function saveScreenshot(tokens, res, opts) {
   const out = extractFlagValue(tokens, '--out');
-  const res = await send(port, '__gdli_run', { tokens }, undefined, timing.sendOptions(opts, targetForPort(port, opts), tokens));
-  if (!res.ok) {
-    emitErr(res.err.code, res.err.message, opts);
-    return 1;
-  }
   const { format, width, height, b64 } = res.data;
   const dest = out || path.resolve(process.cwd(), `gdli-screenshot.${format}`);
   fs.writeFileSync(dest, Buffer.from(b64, 'base64'));
@@ -250,12 +251,16 @@ async function handleCheck(opts) {
   if (port) {
     const res = await send(port, 'check', {}, undefined, timing.sendOptions(opts, targetForPort(port, opts)));
     if (!res.ok) { emitErr(res.err.code, res.err.message, opts); return 1; }
-    failures = (res.data && res.data.failures) || [];
+    failures = res.data && res.data.failures;
+    if (!launch.isFailureList(failures)) {
+      emitErr('check_error', 'checker returned an invalid list of failing scripts', opts);
+      return 1;
+    }
     warning = res.warning || null;
   } else {
     const r = await launch.check(opts);
     if (r.error) { emitErr('check_error', r.error.message || r.error, opts); return 1; }
-    failures = r.failures || [];
+    failures = r.failures;
     errLines = r.errLines || [];
     warning = r.warning || null;
   }
@@ -281,9 +286,8 @@ async function handleCheck(opts) {
 }
 
 async function handleServerVerb(rest, opts) {
-  const teardown = await ensureInstance(rest, opts);
-  try {
-    const registry = await fetchRegistry(timing.sendOptions(opts, 'auto'));
+  const { name, res } = await withInstance(rest, opts, async () => {
+    const registry = await fetchRegistry(timing.sendOptions(opts, 'auto'), opts.port);
     const verb = matchVerb(registry, rest);
     if (!verb) {
       throw clientErr(`unknown verb: ${rest.join(' ')}`);
@@ -291,21 +295,17 @@ async function handleServerVerb(rest, opts) {
 
     await ensureTarget(verb.meta.target, opts);
     const port = await resolvePort(verb.meta.target, opts);
-    if (verb.name === 'screenshot') {
-      return await handleScreenshot(rest, port, opts);
-    }
-
     const sendTarget = verb.meta.target === 'auto' ? targetForPort(port, opts) : verb.meta.target;
     const res = await send(port, '__gdli_run', { tokens: rest }, undefined, timing.sendOptions(opts, sendTarget, rest));
-    if (!res.ok) {
-      emitErr(res.err.code, res.err.message, opts);
-      return 1;
-    }
-    fmt.printOk(res.data, opts.json, res, opts.data);
-    return 0;
-  } finally {
-    if (teardown) await teardown();
+    return { name: verb.name, res };
+  });
+  if (!res.ok) {
+    emitErr(res.err.code, res.err.message, opts);
+    return 1;
   }
+  if (name === 'screenshot') return saveScreenshot(rest, res, opts);
+  fmt.printOk(res.data, opts.json, res, opts.data);
+  return 0;
 }
 
 async function main() {
@@ -342,7 +342,8 @@ async function main() {
   if (head === 'kill') {
     if (opts.all) opts.game = opts.editor = false;
     const r = await launch.kill(opts);
-    fmt.printLine(r.line, opts.json, { killed: true });
+    if (r.ok === false) { emitErr('kill_failed', r.line, opts); return 1; }
+    fmt.printLine(r.line, opts.json, { killed: !!r.killed });
     return 0;
   }
   if (head === 'install') {

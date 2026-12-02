@@ -43,6 +43,10 @@ var _bound_port := 0          # actual port we ended up listening on
 # --- Lifecycle ---
 
 func _ready() -> void:
+	# Both debug and release export templates include the game autoload.
+	if OS.has_feature("template"):
+		set_process(false)
+		return
 	# Built-ins + discovered plugins ALL register; the denylist config gates dispatch/list, so a
 	# disabled module can be toggled back on live without a restart.
 	for name in MODULES:
@@ -53,7 +57,7 @@ func _ready() -> void:
 	reload_config()
 
 	_server = TCPServer.new()
-	var e := _server.listen(_configured_port())
+	var e := _server.listen(_configured_port(), "127.0.0.1")
 	if e != OK:
 		push_error("GodotAgentCli: listen failed: %s" % error_string(e))
 		_server = null
@@ -63,13 +67,14 @@ func _ready() -> void:
 	print("GodotAgentCli: listening on %d (%s)" % [_bound_port, "editor" if is_editor() else "game"])
 
 func _exit_tree() -> void:
-	if _server != null:
-		_server.stop()
-		_server = null
+	if _server == null:
+		return
+	_server.stop()
+	_server = null
 	_clients.clear()
-	var d := DirAccess.open("res://.gdli")
-	if d != null:
-		d.remove("%s.port" % ("editor" if is_editor() else "game"))
+	var port_path := "res://.gdli/%s.port" % ("editor" if is_editor() else "game")
+	if FileAccess.file_exists(port_path) and FileAccess.get_file_as_string(port_path) == str(_bound_port):
+		DirAccess.remove_absolute(port_path)
 
 func _process(_delta: float) -> void:
 	if self_drive:
@@ -127,7 +132,7 @@ func poll() -> void:
 	if _server == null:
 		return
 	while _server.is_connection_available():
-		_clients.append({"peer": _server.take_connection(), "buffer": ""})
+		_clients.append({"peer": _server.take_connection(), "buffer": PackedByteArray()})
 	var drop: Array = []
 	for i in _clients.size():
 		var c: Dictionary = _clients[i]
@@ -139,7 +144,7 @@ func poll() -> void:
 				if n > 0:
 					var got := peer.get_data(n)
 					if got[0] == OK:
-						c["buffer"] += (got[1] as PackedByteArray).get_string_from_utf8()
+						c["buffer"].append_array(got[1])
 						_drain(c)
 			StreamPeerTCP.STATUS_ERROR, StreamPeerTCP.STATUS_NONE:
 				drop.append(i)
@@ -148,12 +153,12 @@ func poll() -> void:
 
 func _drain(c: Dictionary) -> void:
 	while true:
-		var buf: String = c["buffer"]
-		var idx := buf.find("\n")
+		var buf: PackedByteArray = c["buffer"]
+		var idx := buf.find(10) # NDJSON newline; a UTF-8 character may span TCP reads.
 		if idx == -1:
 			break
-		var line := buf.substr(0, idx)
-		c["buffer"] = buf.substr(idx + 1)
+		var line := buf.slice(0, idx).get_string_from_utf8()
+		c["buffer"] = buf.slice(idx + 1)
 		if not line.strip_edges().is_empty():
 			_handle(c, line)
 
@@ -377,15 +382,18 @@ func _settle(params: Dictionary) -> void:
 		for _i in int(params.get("ticks", 0)):
 			await get_tree().process_frame
 
+func screen_transform(item: CanvasItem) -> Transform2D:
+	# Input.parse_input_event takes window-relative pixels, including viewport stretch.
+	return item.get_viewport().get_screen_transform() * item.get_global_transform_with_canvas()
+
 func screen_pos(node_or_ref: String) -> Variant:
-	# Resolve a node path / @ref to a screen position (Control center, else Node2D origin). null if N/A.
-	var n := resolve_node(node_or_ref)
-	if n is Control:
-		var r: Rect2 = (n as Control).get_global_rect()
-		return r.position + r.size * 0.5
-	if n is Node2D:
-		return (n as Node2D).global_position
-	return null
+	var item := resolve_node(node_or_ref) as CanvasItem
+	if item == null or not item.is_inside_tree():
+		return null
+	var transform := screen_transform(item)
+	if item is Control:
+		return transform * (item.size * 0.5)
+	return transform.origin
 
 func _scene_snapshot(ignores: Array = []) -> Dictionary:
 	return diff.snapshot(target_root(), DIFF_DEPTH, false, ignores)

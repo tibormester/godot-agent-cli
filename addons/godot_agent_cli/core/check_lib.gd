@@ -10,19 +10,24 @@ static func failing_scripts(root := "res://") -> Array:
 			out.append(f)
 	return out
 
-# Compile a file from disk in isolation and report whether it parsed/analyzed clean. We compile a
-# standalone GDScript (not ResourceLoader.load — that returns a non-null *invalid* object for parse
-# errors) and read reload()'s error code. `class_name` declarations are blanked first (line numbers
-# preserved) so reload() never re-registers an already-registered global class, which segfaults.
+# Give the compiler the script's own path for relative imports and global class resolution.
+# The separate instance lets us check edits on disk while the running scene uses its loaded script.
 static func _compiles(path: String) -> bool:
-	if not FileAccess.file_exists(path):
-		return true
-	var lines := FileAccess.get_file_as_string(path).split("\n")
-	for i in lines.size():
-		if (lines[i] as String).strip_edges().begins_with("class_name"):
-			lines[i] = ""
 	var gd := GDScript.new()
-	gd.source_code = "\n".join(lines)
+	# Before Godot 4.4 only the engine's own loader can supply the original path
+	# without claiming the live resource. Run its native script check in a separate process.
+	if not gd.has_method("set_path_cache"):
+		var output := []
+		var args := ["--headless", "--path", ProjectSettings.globalize_path("res://"), "--script", path, "--check-only"]
+		var status := OS.execute(OS.get_executable_path(), args, output, true)
+		if status != 0:
+			printerr("".join(output))
+		return status == 0
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return false
+	gd.call("set_path_cache", path)
+	gd.source_code = file.get_as_text()
 	return gd.reload() == OK
 
 static func _gd_files(dir_path: String) -> Array:

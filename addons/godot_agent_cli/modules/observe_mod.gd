@@ -42,7 +42,7 @@ func _inspect(p: Dictionary) -> Variant:
 		for path in snap:
 			var n: Node = root if str(path) == "." else root.get_node_or_null(NodePath(str(path)))
 			if n is Control and (n as Control).is_visible_in_tree():
-				var r := (n as Control).get_global_rect()
+				var r: Rect2 = s.screen_transform(n) * Rect2(Vector2.ZERO, n.size)
 				var entry: Dictionary = snap[path]
 				entry["rect"] = [r.position.x, r.position.y, r.size.x, r.size.y]
 				filtered[path] = entry

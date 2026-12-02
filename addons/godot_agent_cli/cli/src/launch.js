@@ -1,8 +1,10 @@
-const { spawn, execFileSync } = require('child_process');
+const { spawn } = require('child_process');
+const { once } = require('events');
 const fs = require('fs');
 const path = require('path');
 const { probe, send, resolvePorts, projectRoot } = require('./client');
 const timing = require('./timing');
+const { terminateProcess, killTracked } = require('./processes');
 
 // Default to the GUI exe (single process) NOT the _console.exe wrapper: the wrapper relaunches
 // the editor as a sibling process the pid-tree kill misses, leaving orphan windows. Set GODOT_BIN
@@ -70,15 +72,34 @@ async function launch(opts) {
   const dir = gdliDir(root);
   const logPath = path.join(dir, `launch-${mode}.log`);
   const fd = fs.openSync(logPath, 'w');
-  const child = spawn(godot, args, { detached: true, stdio: ['ignore', fd, fd] });
+  let child;
+  try {
+    child = spawn(godot, args, { detached: true, stdio: ['ignore', fd, fd] });
+    await once(child, 'spawn');
+  } finally {
+    fs.closeSync(fd);
+  }
   child.unref();
-  fs.writeFileSync(path.join(dir, `${mode}.pid`), String(child.pid));
+  try {
+    fs.writeFileSync(path.join(dir, `${mode}.pid`), String(child.pid));
+  } catch (error) {
+    try {
+      await terminateProcess(child.pid);
+    } catch (cleanupError) {
+      throw new Error(`could not track PID ${child.pid} (${error.message}) or stop it (${cleanupError.message})`);
+    }
+    throw error;
+  }
 
   // The server writes .gdli/<mode>.port once it binds; wait for that file, then probe its port.
   const portFile = path.join(dir, `${mode}.port`);
   const deadline = Date.now() + 40000;
   let port = null;
   while (Date.now() < deadline) {
+    if (child.exitCode != null || child.signalCode != null) {
+      await killTracked(root, mode, child.pid);
+      return { line: `${mode} exited during launch (check ${logPath})`, ok: false };
+    }
     if (fs.existsSync(portFile)) {
       const p = parseInt(fs.readFileSync(portFile, 'utf8').trim(), 10);
       if (p && (await probe(p))) { port = p; break; }
@@ -109,25 +130,6 @@ async function status(pathArg) {
   return { line, game, editor };
 }
 
-function killOne(root, mode) {
-  const pidPath = path.join(root, '.gdli', `${mode}.pid`);
-  if (!fs.existsSync(pidPath)) return null;
-  const pid = fs.readFileSync(pidPath, 'utf8').trim();
-  let killed = false;
-  if (pid) {
-    try {
-      execFileSync('taskkill', ['/PID', pid, '/T', '/F'], { stdio: 'ignore' });
-      killed = true;
-    } catch (e) {
-      // process already gone — ignore
-    }
-  }
-  try {
-    fs.unlinkSync(pidPath);
-  } catch (e) {}
-  return { mode, pid, killed };
-}
-
 async function kill(opts) {
   const root = projectRoot(opts.cwd);
 
@@ -135,7 +137,7 @@ async function kill(opts) {
     const ps = resolvePorts(root);
     if (await probe(ps.editor)) {
       const res = await send(ps.editor, 'stop', {}, undefined, timing.sendOptions(opts, 'editor'));
-      return { line: res.ok ? 'editor: stopped game' : `stop failed: ${res.err && res.err.message}` };
+      return { ok: res.ok, killed: res.ok, line: res.ok ? 'editor: stopped game' : `stop failed: ${res.err && res.err.message}` };
     }
     return { line: 'editor not running' };
   }
@@ -145,18 +147,25 @@ async function kill(opts) {
   else if (opts.game) modes = ['game'];
   else modes = ['editor', 'game'];
 
-  const results = [];
-  for (const m of modes) {
-    const r = killOne(root, m);
-    if (r) results.push(r);
+  const lines = [];
+  let ok = true;
+  let killed = false;
+  for (const mode of modes) {
+    try {
+      const result = await killTracked(root, mode);
+      if (!result) continue;
+      killed ||= result.killed;
+      lines.push(result.killed ? `killed ${mode} (pid ${result.pid})` : `${mode} pid ${result.pid} not running (cleaned up)`);
+    } catch (error) {
+      ok = false;
+      lines.push(error.message);
+    }
   }
-  if (results.length === 0) {
-    return { line: 'nothing to kill (no pid files)' };
-  }
-  const line = results
-    .map((r) => (r.killed ? `killed ${r.mode} (pid ${r.pid})` : `${r.mode} pid ${r.pid} not running (cleaned up)`))
-    .join('\n');
-  return { line };
+  return { ok, killed, line: lines.join('\n') || 'nothing to kill (no pid files)' };
+}
+
+function isFailureList(value) {
+  return Array.isArray(value) && value.every((file) => typeof file === 'string' && file.length > 0);
 }
 
 // Headless compile-check fallback for `gdli check` when no instance is running: boot Godot with the
@@ -173,13 +182,30 @@ async function check(opts) {
     if (r.error.code === 'ENOENT') return { error: `Godot binary not found: ${godot} (set GODOT_BIN or --godot)` };
     return { error: `check failed to run: ${r.error.message}` };
   }
-  const all = (r.stdout || '') + '\n' + (r.stderr || '');
-  const m = all.match(/GDLI_CHECK_RESULT:(.*)/);
-  if (!m) {
-    return { error: 'checker produced no result\n' + all.trim().split(/\r?\n/).slice(-8).join('\n') };
+  return parseCheckResult(r);
+}
+
+function parseCheckResult(r) {
+  const checkerError = (reason) => {
+    const detail = r.stderr.trim().split(/\r?\n/).slice(-8).join('\n');
+    return { error: detail ? `${reason}\n${detail}` : reason };
+  };
+  if (r.signal) return checkerError(`checker terminated by ${r.signal}`);
+  if (r.code !== 0 && r.code !== 1) return checkerError(`checker exited with status ${r.code}`);
+  const prefix = 'GDLI_CHECK_RESULT:';
+  const results = r.stdout.split(/\r?\n/).filter((line) => line.startsWith(prefix));
+  if (results.length === 0) return checkerError('checker produced no result');
+  if (results.length > 1) return checkerError('checker produced multiple results');
+  let failures;
+  try {
+    failures = JSON.parse(results[0].slice(prefix.length));
+  } catch (e) {
+    return checkerError('checker produced invalid result JSON');
   }
-  let failures = [];
-  try { failures = JSON.parse(m[1].trim()); } catch (e) { failures = []; }
+  if (!isFailureList(failures)) return checkerError('checker returned an invalid list of failing scripts');
+  if (r.code !== (failures.length ? 1 : 0)) {
+    return checkerError(`checker exited with status ${r.code} but reported ${failures.length} failing scripts`);
+  }
   // Keep the message + its location line; drop the checker's own stack frames ([N] … check_lib.gd).
   const errLines = (r.stderr || '')
     .split(/\r?\n/)
@@ -195,7 +221,7 @@ function runGodotCheck(godot, root, opts) {
     const child = spawn(
       godot,
       ['--headless', '--path', root, '--script', 'res://addons/godot_agent_cli/tools/check.gd'],
-      { stdio: ['ignore', 'pipe', 'pipe'] }
+      { detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] }
     );
     let stdout = '';
     let stderr = '';
@@ -207,17 +233,22 @@ function runGodotCheck(godot, root, opts) {
       warned = true;
       if (!opts.json) process.stderr.write(`warning: command still running after ${Date.now() - startedAt}ms\n`);
     }, warningMs) : null;
-    const timeoutTimer = setTimeout(() => {
+    const timeoutTimer = setTimeout(async () => {
       if (settled) return;
       settled = true;
       if (warningTimer) clearTimeout(warningTimer);
-      try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch (e) {
-        try { child.kill('SIGKILL'); } catch (_e) {}
+      let message = `request timed out after ${timeoutMs}ms`;
+      try {
+        await terminateProcess(child.pid);
+      } catch (error) {
+        message += `. Could not verify termination of the checker tree (PID ${child.pid}): ${error.message}`;
+        // The child handle still lets us stop the checker itself if a tree operation failed.
+        try { child.kill('SIGKILL'); } catch (killError) { message += ` (${killError.message})`; }
       }
-      resolve({ error: new Error(`request timed out after ${timeoutMs}ms`) });
+      resolve({ error: new Error(message) });
     }, timeoutMs);
-    child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
-    child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
     child.once('error', (error) => {
       if (settled) return;
       settled = true;
@@ -225,12 +256,14 @@ function runGodotCheck(godot, root, opts) {
       if (warningTimer) clearTimeout(warningTimer);
       resolve({ error });
     });
-    child.once('close', () => {
+    child.once('close', (code, signal) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeoutTimer);
       if (warningTimer) clearTimeout(warningTimer);
       resolve({
+        code,
+        signal,
         stdout,
         stderr,
         warning: warned ? { code: 'slow_command', elapsed_ms: Date.now() - startedAt } : undefined,
@@ -239,4 +272,4 @@ function runGodotCheck(godot, root, opts) {
   });
 }
 
-module.exports = { launch, status, kill, check, projectRoot, DEFAULT_GODOT };
+module.exports = { launch, status, kill, check, parseCheckResult, isFailureList, projectRoot, DEFAULT_GODOT };

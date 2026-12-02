@@ -113,7 +113,7 @@ func _spawn(p: Dictionary) -> Variant:
 | `server.diff.snapshot(root, depth, full)` / `diff.compare(old, new)` | structural snapshots/diffs |
 | `server.ignore_list()` / `ignore_add(pattern)` / `ignore_remove(pattern)` / `ignore_clear()` | process-global diff ignore state |
 | `server.mint_refs(nodes)` | mint `@eN` refs for those nodes (returns `["@e1", â€¦]`) |
-| `server.screen_pos(node\|@ref)` | a node/ref â†’ screen position (Control center / Node2D origin, else null) |
+| `server.screen_pos(node\|@ref)` | The center of a Control or the origin of a Node2D in window-relative input coordinates. Returns `null` for an unsupported or missing target. |
 | `server.call_gdli_string(cmd)` | run any verb by its CLI string in-process, raw result (the `gdli("â€¦")` bridge in eval) |
 | `server.err(code, msg)` | return an error |
 

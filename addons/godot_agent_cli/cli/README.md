@@ -3,6 +3,8 @@
 An agent-facing CLI that drives and observes **any** Godot 4.x project â€” in the **editor**
 (edit mode) and the **running game** (play mode) â€” over a tiny TCP/NDJSON link. Playwright-for-Godot.
 
+The development listener binds to `127.0.0.1` and trusts local clients to run commands, including GDScript. Direct remote access is unsupported. Debug and release exports skip server startup. Use `--port <number>` to send command discovery and execution to a specific local instance.
+
 One shared GDScript core is hosted twice: as an `@tool EditorPlugin` (editor) and as an autoload (game).
 Each binds an **ephemeral** port and records it in `.gdli/<game|editor>.port` under the project root; a
 single dependency-free Node client discovers the right port from your cwd and routes each verb to the

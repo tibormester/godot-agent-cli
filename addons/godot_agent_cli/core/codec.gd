@@ -93,7 +93,7 @@ static func from_json(v: Variant) -> Variant:
 			return from_json(j)
 	if v is Dictionary:
 		if v.has("__t"):
-			var a: Array = v.get("v", [])
+			var a: Variant = v.get("v")
 			match v["__t"]:
 				"Vector2": return Vector2(a[0], a[1])
 				"Vector2i": return Vector2i(a[0], a[1])
@@ -107,7 +107,8 @@ static func from_json(v: Variant) -> Variant:
 				"Quaternion": return Quaternion(a[0], a[1], a[2], a[3])
 				"Plane": return Plane(a[0], a[1], a[2], a[3])
 				"Transform2D": return Transform2D(Vector2(a[0], a[1]), Vector2(a[2], a[3]), Vector2(a[4], a[5]))
-				"Basis": return Basis(Vector3(a[0], a[1], a[2]), Vector3(a[3], a[4], a[5]), Vector3(a[6], a[7], a[8]))
+				"Basis": return _decode_basis(a)
+				"Transform3D": return Transform3D(_decode_basis(a), Vector3(a[9], a[10], a[11]))
 				"AABB": return AABB(Vector3(a[0], a[1], a[2]), Vector3(a[3], a[4], a[5]))
 				"NodePath": return NodePath(str(v.get("v", "")))
 				"PackedByteArray": return Marshalls.base64_to_raw(str(v.get("b64", "")))
@@ -128,3 +129,7 @@ static func from_json(v: Variant) -> Variant:
 			if not expr.has_execute_failed():
 				return r
 	return v
+
+
+static func _decode_basis(a: Array) -> Basis:
+	return Basis(Vector3(a[0], a[1], a[2]), Vector3(a[3], a[4], a[5]), Vector3(a[6], a[7], a[8]))

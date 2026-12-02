@@ -1,7 +1,5 @@
 const { probe, send, resolvePorts } = require('./client');
 
-let _registry = null;
-
 let _ports = null;
 function ports() {
   if (!_ports) _ports = resolvePorts(process.cwd());
@@ -9,10 +7,9 @@ function ports() {
 }
 
 // After an auto-launch the server writes a fresh ephemeral .gdli/<mode>.port; drop the cache so the
-// next lookup re-reads it (and clear the registry cache so we re-fetch from the new instance).
+// next lookup re-reads it.
 function resetPorts() {
   _ports = null;
-  _registry = null;
 }
 
 async function availablePort() {
@@ -22,9 +19,8 @@ async function availablePort() {
   return null;
 }
 
-async function fetchRegistry(sendOpts = {}) {
-  if (_registry) return _registry;
-  const port = await availablePort();
+async function fetchRegistry(sendOpts = {}, portOverride = null) {
+  const port = portOverride ?? await availablePort();
   if (port == null) {
     const e = new Error('no instance running (gdli launch)');
     e.code = 'no_instance';
@@ -36,8 +32,7 @@ async function fetchRegistry(sendOpts = {}) {
     e.code = (res.err && res.err.code) || 'list_failed';
     throw e;
   }
-  _registry = res.data;
-  return _registry;
+  return res.data;
 }
 
 // Greedily match the longest registered verb name that is a prefix of the argv tokens.
@@ -65,8 +60,8 @@ function clientErr(message) {
 
 // Resolve the port for a verb given its target policy + global overrides.
 async function resolvePort(target, opts) {
-  const { game, editor } = ports();
   if (opts.port != null) return opts.port;
+  const { game, editor } = ports();
   if (opts.game) return ensureUp(game, 'game instance not running');
   if (opts.editor) return ensureUp(editor, 'editor instance not running (gdli launch)');
   if (target === 'game') return ensureUp(game, 'game instance not running');

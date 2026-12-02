@@ -52,13 +52,14 @@ function send(port, cmd, params = {}, host = HOST, opts = {}) {
       }, warningMs);
     }
     sock.setTimeout(timeoutMs);
+    sock.setEncoding('utf8');
     sock.once('error', fail);
     sock.once('timeout', () => fail(new Error(`request timed out after ${timeoutMs}ms`)));
     sock.connect(port, host, () => {
       sock.write(JSON.stringify({ id, cmd, params }) + '\n');
     });
     sock.on('data', (chunk) => {
-      buffer += chunk.toString('utf8');
+      buffer += chunk;
       const idx = buffer.indexOf('\n');
       if (idx === -1) return;
       const line = buffer.slice(0, idx);
