@@ -89,6 +89,9 @@ const STATIC_USAGE = `gdli — Godot Agent CLI
 
 usage: gdli <verb> [args] [global flags]
 
+Set GDLI_SESSION once per shell to run named sessions in parallel (default: default).
+  PowerShell: $env:GDLI_SESSION = 'inventory'    Bash/Zsh: export GDLI_SESSION=inventory
+
 No Godot instance is running — but most verbs auto-launch one if needed (game by default; the
 editor for editor-only verbs). Bare eval defaults to a transient, no-window run.
   gdli launch [--game|--editor] [--scene <path>] [--godot <path>]   default: game

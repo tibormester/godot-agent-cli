@@ -3,109 +3,104 @@ const { randomUUID } = require('crypto');
 const { once } = require('events');
 const fs = require('fs');
 const path = require('path');
-const { probe, send, resolvePorts, projectRoot } = require('./client');
+const { setTimeout: delay } = require('timers/promises');
+const { send, identify, projectRoot } = require('./client');
+const { discover } = require('./discovery');
+const { currentSession, sessionDir, canonicalProject } = require('./sessions');
 const timing = require('./timing');
-const { terminateProcess, killTracked } = require('./processes');
+const { terminateProcess, killTracked, withModeLock, readOwner, writeOwner, removeOwner, checkLegacy, isRunning } = require('./processes');
 
 const DEFAULT_GODOT =
   process.env.GODOT_BIN ||
   'C:\\Program Files (x86)\\Godot\\Godot_v4.7-stable_mono_win64\\Godot_v4.7-stable_mono_win64\\Godot_v4.7-stable_mono_win64.exe';
 
-function gdliDir(root) {
-  const d = path.join(root, '.gdli');
-  fs.mkdirSync(d, { recursive: true });
-  return d;
-}
-
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
 async function launch(opts) {
   const root = projectRoot(opts.cwd);
-
-  // --in-editor: use an open editor when available; otherwise start one, then ask it to play.
+  const session = opts.session || currentSession();
   if (opts.inEditor) {
-    if (opts.saveTiming) {
-      timing.saveSessionTiming(root, 'editor', {
-        timeoutMs: opts.timeoutMs ?? timing.DEFAULT_TIMEOUT_MS,
-        warningMs: opts.warningMs ?? timing.DEFAULT_WARNING_MS,
-      });
-    }
-    const ps = resolvePorts(root);
-    let editorPort = ps.editor;
-    let launched = null;
-    if (!(await probe(editorPort))) {
-      launched = await launch({ ...opts, inEditor: false, editor: true, game: false });
-      if (launched.ok === false || !launched.port) {
-        return {
-          line: `editor launch failed: ${launched.line}`,
-          ok: false,
-        };
-      }
-      editorPort = launched.port;
-    }
-    const res = await send(editorPort, 'play', {}, undefined, timing.sendOptions(opts, 'editor'));
-    const prefix = launched ? `${launched.line}\n` : '';
-    return { line: res.ok ? `${prefix}editor: play started` : `${prefix}play failed: ${res.err && res.err.message}`, ok: !!res.ok };
+    const editor = await launch({ ...opts, inEditor: false, editor: true, game: false });
+    if (!editor.ok) return editor;
+    const res = await send(editor.port, 'play', {}, undefined, timing.sendOptions(opts, 'editor'));
+    const line = res.ok ? `${editor.line}\neditor: play started` : `play failed: ${res.err?.message}`;
+    return { ...editor, line, ok: !!res.ok };
   }
 
   const mode = opts.editor ? 'editor' : 'game';
-  if (opts.saveTiming) {
-    timing.saveSessionTiming(root, mode, {
-      timeoutMs: opts.timeoutMs ?? timing.DEFAULT_TIMEOUT_MS,
-      warningMs: opts.warningMs ?? timing.DEFAULT_WARNING_MS,
-    });
-  }
+  return withModeLock(root, mode, session, async () => {
+    const owner = readOwner(root, mode, session);
+    const liveOwner = owner && isRunning(owner.pid);
+    if (owner && !liveOwner) removeOwner(root, mode, session, owner.launch_id);
+    const existing = await discover(root, mode, session);
+    if (existing) {
+      const line = `warning: ${mode} already running in session '${session}' (pid=${existing.pid} port=${existing.port}). Reusing it with its current settings.`;
+      return { ...existing, ok: true, launched: false, reused: true, warning: 'already_running', line };
+    }
+    if (liveOwner) {
+      return { ok: false, line: `session '${session}' has a tracked ${mode} (PID ${owner.pid}) that did not confirm its identity. Inspect or close that process before relaunching.` };
+    }
+    checkLegacy(root, mode, session);
+    if (opts.saveTiming) {
+      timing.saveSessionTiming(root, mode, {
+        timeoutMs: opts.timeoutMs ?? timing.DEFAULT_TIMEOUT_MS,
+        warningMs: opts.warningMs ?? timing.DEFAULT_WARNING_MS,
+      }, session);
+    }
+    return launchNew(root, mode, session, opts);
+  });
+}
+
+async function launchNew(root, mode, session, opts) {
   const godot = opts.godot || DEFAULT_GODOT;
   const args = [];
   if (opts.headless) args.push('--headless');
   args.push('--path', root);
-  if (mode === 'editor') {
-    args.push('-e');
-  } else if (opts.scene) {
-    args.push(opts.scene);
-  }
+  if (mode === 'editor') args.push('-e');
+  else if (opts.scene) args.push(opts.scene);
 
-  const dir = gdliDir(root);
+  const dir = sessionDir(root, session);
   const logPath = path.join(dir, `launch-${mode}.log`);
   const launchId = randomUUID();
   const portFile = path.join(dir, `${mode}-${launchId}.port`);
   fs.writeFileSync(portFile, '', { flag: 'wx' });
+  let retainReservation = false;
   try {
-    const child = await startTracked(godot, args, dir, mode, logPath, launchId);
+    const child = await startChild(godot, args, mode, logPath, launchId, session, opts.headless && opts.transient);
+    const record = { project: canonicalProject(root), session, mode, launch_id: launchId, pid: child.pid, port: null };
+    try {
+      writeOwner(root, mode, session, record);
+    } catch (error) {
+      if (child.exitCode == null && child.signalCode == null) await terminateProcess(child.pid);
+      throw error;
+    }
     const tag = opts.headless ? `${mode} (headless)` : mode;
     const deadline = Date.now() + 40000;
     while (Date.now() < deadline) {
       if (child.exitCode != null || child.signalCode != null) {
-        await killTracked(root, mode, child.pid);
+        removeOwner(root, mode, session, launchId);
         return { line: `${mode} exited during launch (check ${logPath})`, ok: false };
       }
-      const port = Number(fs.readFileSync(portFile, 'utf8').split('\n', 1)[0].trim());
-      if (Number.isInteger(port) && port > 0 && port <= 65535) {
-        const identity = await send(port, '__gdli_ready', {}, undefined, {
-          timeoutMs: Math.min(1000, deadline - Date.now()),
-        }).catch(() => null);
-        const data = identity?.data;
-        if (identity?.ok === true && data?.launch_id === launchId && data.pid === child.pid &&
-            data.mode === mode && data.port === port) {
-          return { line: `launched ${tag} pid=${child.pid} port=${port}`, ok: true, port, mode, pid: child.pid };
-        }
+      const port = Number(fs.readFileSync(portFile, 'utf8').trim());
+      const data = await identify(port, record, Math.min(1000, deadline - Date.now()));
+      if (data) {
+        writeOwner(root, mode, session, { ...record, port });
+        return { ...data, line: `launched ${tag} in session '${session}' pid=${child.pid} port=${port}`, ok: true, launched: true, reused: false };
       }
-      await sleep(300);
+      await delay(150);
     }
-    return {
-      line: `${tag} pid=${child.pid} did not confirm readiness within 40s (check ${logPath})`,
-      ok: false, port: null, mode, pid: child.pid,
-    };
+    if (opts.transient) {
+      if (child.exitCode == null && child.signalCode == null) await terminateProcess(child.pid);
+      removeOwner(root, mode, session, launchId);
+    } else {
+      retainReservation = true; // A delayed engine may still report its endpoint for a later stop.
+    }
+    return { line: `${tag} pid=${child.pid} did not confirm readiness within 40s (check ${logPath})`, ok: false };
   } finally {
-    fs.rmSync(portFile, { force: true });
+    if (!retainReservation) fs.rmSync(portFile, { force: true });
   }
 }
 
-async function startTracked(godot, args, dir, mode, logPath, launchId) {
-  // The official Windows console wrapper starts the engine in another process.
-  // Spawn its sibling engine directly so the tracked PID serves the handshake.
+async function startChild(godot, args, mode, logPath, launchId, session, transient) {
+  // The official Windows console wrapper runs the engine in another process.
   if (process.platform === 'win32' && /^godot(?:_v[\w.+-]+)?_console\.exe$/i.test(path.basename(godot))) {
     const engine = godot.replace(/_console\.exe$/i, '.exe');
     if (fs.existsSync(engine)) godot = engine;
@@ -115,57 +110,41 @@ async function startTracked(godot, args, dir, mode, logPath, launchId) {
   try {
     child = spawn(godot, args, {
       detached: true, stdio: ['ignore', fd, fd],
-      env: { ...process.env, GDLI_LAUNCH_ID: launchId },
+      env: { ...process.env, GDLI_SESSION: session, GDLI_LAUNCH_MODE: mode, GDLI_LAUNCH_ID: launchId,
+        GDLI_TRANSIENT: transient ? '1' : '0' },
     });
     await once(child, 'spawn');
   } finally {
     fs.closeSync(fd);
   }
   child.unref();
-  try {
-    fs.writeFileSync(path.join(dir, `${mode}.pid`), String(child.pid));
-  } catch (error) {
-    try {
-      await terminateProcess(child.pid);
-    } catch (cleanupError) {
-      throw new Error(`could not track PID ${child.pid} (${error.message}) or stop it (${cleanupError.message})`);
-    }
-    throw error;
-  }
-
   return child;
 }
 
 async function status(pathArg) {
   const root = projectRoot(pathArg || process.cwd());
-  const ps = resolvePorts(root);
-  const game = await probe(ps.game);
-  const editor = await probe(ps.editor);
+  const session = currentSession();
+  const [game, editor] = await Promise.all(['game', 'editor'].map((mode) => discover(root, mode, session)));
   const line = [
     `project: ${root}`,
-    `game: ${game ? `up (${ps.game})` : 'down'}`,
-    `editor: ${editor ? `up (${ps.editor})` : 'down'}`,
+    `session: ${session}`,
+    `game: ${game ? `up (${game.port})` : 'down'}`,
+    `editor: ${editor ? `up (${editor.port})` : 'down'}`,
   ].join('\n');
-  return { line, game, editor };
+  return { line, session, game: !!game, editor: !!editor };
 }
 
 async function kill(opts) {
   const root = projectRoot(opts.cwd);
-
   if (opts.inEditor) {
-    const ps = resolvePorts(root);
-    if (await probe(ps.editor)) {
-      const res = await send(ps.editor, 'stop', {}, undefined, timing.sendOptions(opts, 'editor'));
-      return { ok: res.ok, killed: res.ok, line: res.ok ? 'editor: stopped game' : `stop failed: ${res.err && res.err.message}` };
+    const editor = await discover(root, 'editor');
+    if (editor) {
+      const res = await send(editor.port, 'stop', {}, undefined, timing.sendOptions(opts, 'editor'));
+      return { ok: res.ok, killed: res.ok, line: res.ok ? 'editor: stopped game' : `stop failed: ${res.err?.message}` };
     }
     return { line: 'editor not running' };
   }
-
-  let modes;
-  if (opts.editor) modes = ['editor'];
-  else if (opts.game) modes = ['game'];
-  else modes = ['editor', 'game'];
-
+  const modes = opts.editor ? ['editor'] : opts.game ? ['game'] : ['editor', 'game'];
   const lines = [];
   let ok = true;
   let killed = false;
@@ -174,13 +153,13 @@ async function kill(opts) {
       const result = await killTracked(root, mode);
       if (!result) continue;
       killed ||= result.killed;
-      lines.push(result.killed ? `killed ${mode} (pid ${result.pid})` : `${mode} pid ${result.pid} not running (cleaned up)`);
+      lines.push(result.killed ? `stopped ${mode} (pid ${result.pid})` : `${mode} pid ${result.pid} already exited (cleaned up)`);
     } catch (error) {
       ok = false;
       lines.push(error.message);
     }
   }
-  return { ok, killed, line: lines.join('\n') || 'nothing to kill (no pid files)' };
+  return { ok, killed, line: lines.join('\n') || `no GDLI-owned process to stop in session '${currentSession()}'` };
 }
 
 function isFailureList(value) {

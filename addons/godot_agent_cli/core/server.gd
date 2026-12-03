@@ -1,7 +1,7 @@
 extends Node
 class_name GdliServer
 ## The shared core, hosted twice: as the game autoload and, via plugin.gd, inside the editor — each on
-## its own ephemeral port, recorded in .gdli/<game|editor>.port (clients discover it from there). One
+## its own ephemeral port, recorded in the session directory under .gdli. One
 ## TCP conn per command; {id,cmd,params} -> {id,ok,data}|{id,ok:false,err}.
 ## Modules build on the helpers at the bottom (resolve_node / target_root / codec / diff / refs).
 
@@ -39,7 +39,10 @@ var _marks := {}              # mark name -> snapshot (named diff checkpoints)
 var _global_ignores: Array = [] # process-local diff ignore globs; changed via ignore add/remove/clear
 var _config_mtime := 0
 var _bound_port := 0          # actual port we ended up listening on
-var _launch_id := OS.get_environment("GDLI_LAUNCH_ID")
+var _session := "default"
+var _session_dir := "res://.gdli"
+var _launch_id := ""
+var _transient_editor := false
 
 # --- Lifecycle ---
 
@@ -48,6 +51,18 @@ func _ready() -> void:
 	if OS.has_feature("template"):
 		set_process(false)
 		return
+	var requested := OS.get_environment("GDLI_SESSION")
+	if not requested.is_empty() and requested != "default":
+		var valid := RegEx.create_from_string("^(?!(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\\z)[a-z0-9][a-z0-9_-]{0,47}\\z")
+		if valid.search(requested) == null:
+			push_error("GodotAgentCli: invalid GDLI_SESSION")
+			set_process(false)
+			return
+		_session = requested
+		_session_dir = _session_dir.path_join("sessions").path_join(_session)
+	if self_drive:
+		# Keep polling the game bridge while the scene tree is paused.
+		process_mode = Node.PROCESS_MODE_ALWAYS
 	# Built-ins + discovered plugins ALL register; the denylist config gates dispatch/list, so a
 	# disabled module can be toggled back on live without a restart.
 	for name in MODULES:
@@ -65,6 +80,9 @@ func _ready() -> void:
 		return
 	_bound_port = _server.get_local_port()
 	_write_port_file(_bound_port)
+	if is_editor() and DisplayServer.get_name() == "headless" and OS.get_environment("GDLI_TRANSIENT") == "1":
+		var private_session := RegEx.create_from_string("^auto-[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\\z")
+		_transient_editor = not _launch_id.is_empty() and private_session.search(_session) != null
 	print("GodotAgentCli: listening on %d (%s)" % [_bound_port, "editor" if is_editor() else "game"])
 
 func _exit_tree() -> void:
@@ -73,7 +91,7 @@ func _exit_tree() -> void:
 	_server.stop()
 	_server = null
 	_clients.clear()
-	var port_path := "res://.gdli/%s.port" % ("editor" if is_editor() else "game")
+	var port_path := _session_dir.path_join(_mode() + ".port")
 	if FileAccess.file_exists(port_path) and FileAccess.get_file_as_string(port_path) == str(_bound_port):
 		DirAccess.remove_absolute(port_path)
 
@@ -99,21 +117,61 @@ func _maybe_reload_config() -> void:
 		reload_config()
 
 func _write_port_file(port: int) -> void:
-	var mode := "editor" if is_editor() else "game"
-	var d := DirAccess.open("res://")
-	if d != null and not d.dir_exists(".gdli"):
-		d.make_dir(".gdli")
-	var f := FileAccess.open("res://.gdli/%s.port" % mode, FileAccess.WRITE)
+	var mode := _mode()
+	var result := DirAccess.make_dir_recursive_absolute(_session_dir)
+	if result != OK:
+		push_error("GodotAgentCli: cannot create session directory: %s" % error_string(result))
+		return
+	var f := FileAccess.open(_session_dir.path_join(mode + ".port"), FileAccess.WRITE)
 	if f != null:
 		f.store_string(str(port))
 		f.close()
 	# The launcher also reserves a launch-specific port file for its startup handshake.
 	# READ_WRITE only opens an existing file, so a late startup cannot recreate it.
-	if not _launch_id.is_empty() and _launch_id.is_valid_filename():
-		var launch_file := FileAccess.open("res://.gdli/%s-%s.port" % [mode, _launch_id], FileAccess.READ_WRITE)
+	# An editor's child game inherits its environment, but only the launched mode
+	# has a reservation. Keep the ID in this process across plugin disable/enable.
+	var requested := OS.get_environment("GDLI_LAUNCH_ID")
+	var launched_mode := OS.get_environment("GDLI_LAUNCH_MODE")
+	if not launched_mode.is_empty() and launched_mode != mode:
+		return
+	var cache_key := "gdli_launch_id_" + mode
+	_launch_id = str(Engine.get_meta(cache_key, ""))
+	if not requested.is_empty() and requested.is_valid_filename():
+		var reserved := _session_dir.path_join("%s-%s.port" % [mode, requested])
+		if not FileAccess.file_exists(reserved):
+			return
+		var launch_file := FileAccess.open(reserved, FileAccess.READ_WRITE)
 		if launch_file != null:
+			_launch_id = requested
+			Engine.set_meta(cache_key, _launch_id)
 			launch_file.store_line(str(port))
 			launch_file.close()
+
+func _mode() -> String:
+	return "editor" if is_editor() else "game"
+
+func _identity() -> Dictionary:
+	return {
+		"launch_id": _launch_id, "pid": OS.get_process_id(), "mode": _mode(),
+		"port": _bound_port, "session": _session,
+		"project": ProjectSettings.globalize_path("res://").simplify_path(),
+	}
+
+func _matches_identity(expected: Variant, fields: Array = []) -> bool:
+	if not expected is Dictionary:
+		return false
+	var actual := _identity()
+	if fields.is_empty():
+		fields = actual.keys()
+	for field in fields:
+		var value: Variant = expected.get(field)
+		var reference: Variant = actual[field]
+		# Godot decodes JSON numbers as floats, including integer process IDs and ports.
+		if typeof(value) != typeof(reference) and not (value is float and reference is int):
+			return false
+		if value != reference:
+			return false
+	return true
 
 func _discover_plugins() -> void:
 	# Convention: any other addon dropping a `gdli_module.gd` (with register_into(server)) is
@@ -176,6 +234,9 @@ func _handle(c: Dictionary, line: String) -> void:
 		_send(c, {"id": "", "ok": false, "err": {"code": "bad_params", "message": "Invalid JSON"}})
 		return
 	var id := str(parsed.get("id", ""))
+	if parsed.has("expect") and not _matches_identity(parsed["expect"]):
+		_reply_err(c, id, "ownership_mismatch", "The requested GDLI instance has changed")
+		return
 	var cmd := str(parsed.get("cmd", ""))
 	var params: Dictionary = parsed.get("params", {})
 	await _dispatch(c, id, cmd, params)
@@ -183,10 +244,10 @@ func _handle(c: Dictionary, line: String) -> void:
 func _dispatch(c: Dictionary, id: String, cmd: String, params: Dictionary) -> void:
 	_maybe_reload_config()
 	if cmd == "__gdli_ready":
-		_send(c, {"id": id, "ok": true, "data": {
-			"launch_id": _launch_id, "pid": OS.get_process_id(),
-			"mode": "editor" if is_editor() else "game", "port": _bound_port,
-		}})
+		_send(c, {"id": id, "ok": true, "data": _identity()})
+		return
+	if cmd == "__gdli_shutdown":
+		_request_shutdown(c, id, params)
 		return
 	if cmd == "__gdli_run":
 		var tokens: Variant = params.get("tokens", [])
@@ -287,6 +348,48 @@ func editor_interface() -> Object:
 	if Engine.has_singleton("EditorInterface"):
 		return Engine.get_singleton("EditorInterface")
 	return null
+
+func _has_untitled_scene(ei: Object) -> bool:
+	if ei.has_method("get_open_scene_roots"):
+		for root in ei.get_open_scene_roots():
+			if root.scene_file_path.is_empty():
+				return true
+		return false
+	var paths: PackedStringArray = ei.get_open_scenes()
+	# Older editors report the initial empty tab alongside real scene paths.
+	return paths.has("") and (paths.size() > 1 or ei.get_edited_scene_root() != null)
+
+func _request_shutdown(c: Dictionary, id: String, params: Dictionary) -> void:
+	var identity := _identity()
+	if _launch_id.is_empty() or not _matches_identity(params, ["launch_id", "pid", "mode", "session"]):
+		_reply_err(c, id, "ownership_mismatch", "Shutdown requires this GDLI launch's identity")
+		return
+	var close: Callable
+	if is_editor() and not _transient_editor:
+		# Send the window-manager close request to the editor itself. Its normal
+		# quit flow handles named scenes, scripts, plugins and active play.
+		var ei := editor_interface()
+		if ei == null or not ei.has_method("mark_scene_as_unsaved"):
+			_reply_err(c, id, "manual_close", "Close this editor in Godot")
+			return
+		if _has_untitled_scene(ei):
+			_reply_err(c, id, "manual_close", "Save any untitled scenes before closing this editor")
+			return
+		var editor: Node = get_parent()
+		while editor != null and not editor.is_class("EditorNode"):
+			editor = editor.get_parent()
+		if editor == null or not editor.has_method("get_last_exclusive_window"):
+			_reply_err(c, id, "manual_close", "Close this editor in Godot")
+			return
+		close = func():
+			# The window manager also leaves exclusive dialogs in control of closing.
+			if editor.call("get_last_exclusive_window") == editor.get_window() and not _has_untitled_scene(ei):
+				editor.notification(NOTIFICATION_WM_CLOSE_REQUEST)
+	else:
+		close = get_tree().quit
+	identity["shutdown_requested"] = true
+	_send(c, {"id": id, "ok": true, "data": identity})
+	close.call_deferred()
 
 func _editor_control(cmd: String) -> Dictionary:
 	# play/stop the game from the editor (EditorInterface lives only here).

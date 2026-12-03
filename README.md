@@ -26,6 +26,8 @@ You can also install the add-on from Godot's **AssetLib** tab. After enabling it
 
 The add-on runs in both the editor and the game. The CLI discovers them from your project directory. Inspection prefers the running game and otherwise reads the open editor scene. Player input goes to the game.
 
+To run two playtests of the same project, set `GDLI_SESSION` once in each terminal. [Run parallel sessions](addons/godot_agent_cli/cli/README.md#run-parallel-sessions)
+
 To playtest a menu, open its scene and press **F6** to run it. Use `gdli inspect --ui` to list visible controls. If the button you want has the reference `@e4`, use that reference to click it and capture the result.
 
 ```sh

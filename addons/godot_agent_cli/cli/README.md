@@ -69,9 +69,24 @@ You can start and stop a scene with Godot’s usual editor controls. To have GDL
 
 If a command needs a live process, GDLI can launch one automatically. With the game and editor closed, bare `eval` starts a headless game. Use `--headless` to request that mode for another command. An existing session in the selected mode takes precedence. Pass `--timeout 10s` to allow ten seconds per request to connect and receive a complete response. Use `--timewarning 5s` for a progress warning. These flags accept `ms`, `s`, and `m`, and can be set on `launch` as session defaults. Requested settle time for `--diff` or `--mark` is added to both budgets.
 
+### Run parallel sessions
+
+Open two terminals in the same project. Set `GDLI_SESSION` once in each shell, then run `gdli launch` in both.
+
+| Shell | Terminal 1 | Terminal 2 |
+| --- | --- | --- |
+| PowerShell | `$env:GDLI_SESSION = 'inventory'` | `$env:GDLI_SESSION = 'combat'` |
+| Bash or Zsh | `export GDLI_SESSION=inventory` | `export GDLI_SESSION=combat` |
+
+Run `gdli status` in either terminal to see its session name. In terminal 1, `gdli inspect` reads the inventory game and `gdli kill --game` stops it. The combat game keeps running in terminal 2. Each session can have one game and one editor. Sessions in the same project share project files, saved eval expressions, and module settings.
+
+Running `gdli launch` again in the same session reuses the instance for that mode and prints a warning. Its original scene and launch settings stay in effect. In scripts, `gdli launch --json` reports `data.reused`, `data.pid`, and `data.port`.
+
+Session names are 1–48 characters. Start with a lowercase letter or digit. The remaining characters can also include hyphens and underscores. The names `con`, `prn`, `aux`, `nul`, `com1` through `com9`, and `lpt1` through `lpt9` are reserved. Clear the variable or set it to `default` to return to the project's default session.
+
 ## Check scripts and run GDScript
 
-`gdli check` compiles the project’s GDScript files from disk. It prints `ok` on success or lists failing files and exits with code 1. It can use a running instance or start Godot headlessly. See `.gdli/failures.log` in the project directory for failed CLI commands.
+`gdli check` compiles the project’s GDScript files from disk. It prints `ok` on success or lists failing files and exits with code 1. It can use a running instance or start Godot headlessly. Failed CLI commands appear in `.gdli/failures.log` for the default session and `.gdli/sessions/<name>/failures.log` for named sessions.
 
 Use `eval` for a question about live state. These commands count the open scene’s immediate children, save the expression under a name, and run it again.
 

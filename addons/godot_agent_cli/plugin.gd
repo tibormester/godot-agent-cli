@@ -14,6 +14,16 @@ func _enter_tree() -> void:
 	_editor_server.self_drive = false
 	add_child(_editor_server)
 
+func _disable_plugin() -> void:
+	var autoload := str(ProjectSettings.get_setting("autoload/" + AUTOLOAD, "")).trim_prefix("*")
+	if autoload.begins_with("uid://"):
+		var uid := ResourceUID.text_to_id(autoload)
+		if not ResourceUID.has_id(uid):
+			return
+		autoload = ResourceUID.get_id_path(uid)
+	if autoload == SERVER:
+		remove_autoload_singleton(AUTOLOAD)
+
 func _exit_tree() -> void:
 	if is_instance_valid(_editor_server):
 		_editor_server.queue_free()

@@ -106,7 +106,17 @@ func _node_set(p: Dictionary) -> Variant:
 	var failure := _set_property(node, prop, p["value"])
 	if not failure.is_empty():
 		return failure
+	_mark_scene_edited(node)
 	return {"path": s.rel_path(node), "property": prop, "value": s.to_json(node.get(prop))}
+
+func _mark_scene_edited(node: Node) -> void:
+	if not s.is_editor():
+		return
+	var root: Node = s.target_root()
+	if root != null and (node == root or root.is_ancestor_of(node)):
+		var editor: Object = s.editor_interface()
+		if editor != null and editor.has_method("mark_scene_as_unsaved"):
+			editor.mark_scene_as_unsaved()
 
 func _set_property(node: Node, prop: String, raw: Variant) -> Dictionary:
 	for info in node.get_property_list():
@@ -177,6 +187,7 @@ func _add(p: Dictionary) -> Variant:
 	var root = s.target_root()
 	if root != null and root.is_ancestor_of(node):
 		node.owner = root
+	_mark_scene_edited(node)
 	return {"path": s.rel_path(node), "type": type, "name": str(node.name)}
 
 func _remove(p: Dictionary) -> Variant:
@@ -192,6 +203,7 @@ func _remove(p: Dictionary) -> Variant:
 	if node.get_parent() != null:
 		return s.err("handler_error", "could not remove node from parent")
 	node.queue_free()
+	_mark_scene_edited(parent)
 	return {"removed": rel, "name": name}
 
 func _reparent(p: Dictionary) -> Variant:
@@ -206,6 +218,7 @@ func _reparent(p: Dictionary) -> Variant:
 	node.reparent(np)
 	if node.get_parent() != np:
 		return s.err("handler_error", "could not reparent node")
+	_mark_scene_edited(np)
 	return {"path": s.rel_path(node), "name": str(node.name)}
 
 func _call(p: Dictionary) -> Variant:
@@ -251,6 +264,7 @@ func _attach(p: Dictionary) -> Variant:
 	node.set_script(scr)
 	if node.get_script() != scr:
 		return s.err("handler_error", "could not attach script: " + sp)
+	_mark_scene_edited(node)
 	return {"path": s.rel_path(node), "script": sp}
 
 func _detach(p: Dictionary) -> Variant:
@@ -260,4 +274,5 @@ func _detach(p: Dictionary) -> Variant:
 	node.set_script(null)
 	if node.get_script() != null:
 		return s.err("handler_error", "could not detach script")
+	_mark_scene_edited(node)
 	return {"path": s.rel_path(node)}

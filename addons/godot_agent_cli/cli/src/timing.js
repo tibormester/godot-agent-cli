@@ -2,15 +2,12 @@ const fs = require('fs');
 const path = require('path');
 const { projectRoot } = require('./client');
 const { targetMode } = require('./router');
+const { sessionDir } = require('./sessions');
 
 const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_WARNING_MS = 0;
 const IDLE_FRAME_ALLOWANCE_MS = 34;
 const PHYSICS_FRAME_ALLOWANCE_MS = 17;
-
-function timingPath(root) {
-  return path.join(root, '.gdli', 'timing.json');
-}
 
 function parseDurationMs(value, label) {
   if (value == null || value === '') {
@@ -36,32 +33,27 @@ function parseDurationMs(value, label) {
   return Math.round(ms);
 }
 
-function loadSessionTiming(cwd) {
-  const root = projectRoot(cwd);
+function readTiming(file) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(timingPath(root), 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (e) {
-    return {};
+    return null;
   }
 }
 
-function saveSessionTiming(cwd, mode, timing) {
-  const root = projectRoot(cwd);
-  const file = timingPath(root);
-  const current = loadSessionTiming(root);
-  current[mode] = {
-    timeoutMs: timing.timeoutMs,
-    warningMs: timing.warningMs,
-  };
+function saveSessionTiming(cwd, mode, timing, session) {
+  const file = path.join(sessionDir(projectRoot(cwd), session), `${mode}.timing.json`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(current, null, 2) + '\n');
+  // The launcher holds the mode lock. An editor launch can write its own settings concurrently.
+  fs.writeFileSync(file + '.tmp', JSON.stringify(timing, null, 2) + '\n');
+  fs.renameSync(file + '.tmp', file);
 }
 
 function resolveTiming(opts, target) {
-  const session = loadSessionTiming(opts.cwd);
   const mode = targetMode(opts, target);
-  const defaults = mode && session[mode] ? session[mode] : {};
+  const dir = sessionDir(projectRoot(opts.cwd), opts.session);
+  const defaults = mode && (readTiming(path.join(dir, `${mode}.timing.json`)) ||
+    readTiming(path.join(dir, 'timing.json'))?.[mode]) || {};
   return {
     timeoutMs: opts.timeoutMs ?? defaults.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     warningMs: opts.warningMs ?? defaults.warningMs ?? DEFAULT_WARNING_MS,

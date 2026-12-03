@@ -18,9 +18,16 @@ function install(opts, rest) {
     return { line: `addon already present at ${dest} (source == destination)`, ok: true, dest, overwrote: false };
   }
   const existed = fs.existsSync(dest);
-  fs.cpSync(SRC_ADDON, dest, { recursive: true });
+  const bundledConfig = path.join(SRC_ADDON, 'config.json');
+  fs.cpSync(SRC_ADDON, dest, { recursive: true, filter: (source) => source !== bundledConfig });
+  // The bundled config supplies defaults. Once installed, the project owns its settings.
+  try {
+    fs.copyFileSync(bundledConfig, path.join(dest, 'config.json'), fs.constants.COPYFILE_EXCL);
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
   const lines = [
-    `${existed ? 'overwrote' : 'copied'} addon -> ${dest}`,
+    `${existed ? 'updated' : 'copied'} addon -> ${dest}`,
     'Now enable the plugin in Godot: Project > Project Settings > Plugins > Godot Agent CLI.',
   ];
   return { line: lines.join('\n'), ok: true, dest, overwrote: existed };

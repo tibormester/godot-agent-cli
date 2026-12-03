@@ -7,6 +7,7 @@ const path = require('node:path');
 const { once } = require('node:events');
 const { execFile, spawnSync } = require('node:child_process');
 const { promisify } = require('node:util');
+const { setTimeout: delay } = require('node:timers/promises');
 const { launch } = require('../addons/godot_agent_cli/cli/src/launch');
 const { send } = require('../addons/godot_agent_cli/cli/src/client');
 const { killTracked } = require('../addons/godot_agent_cli/cli/src/processes');
@@ -59,17 +60,27 @@ test('Godot launch ownership', { skip }, async (t) => {
         buffer += chunk;
         if (!buffer.includes('\n')) return;
         const request = JSON.parse(buffer);
-        if (request.cmd === '__gdli_ready') handshakes++;
+        const reserved = fs.readdirSync(dir).find((f) => /^game-.+\.port$/.test(f));
+        if (request.cmd === '__gdli_ready' && reserved) {
+          handshakes++;
+          fs.writeFileSync(path.join(dir, 'start'), '');
+        }
         socket.end(JSON.stringify({ id: request.id, ok: true, data: {
           launch_id: 'previous-launch', pid: process.pid, mode: 'game', port: stalePort,
+          session: 'different-playtest', project: root,
         } }) + '\n');
-        fs.writeFileSync(path.join(dir, 'start'), '');
       });
     });
     await t.test('launch rejects the live stale listener and verifies the new process', async () => {
       const pending = launch({ cwd: root, godot, headless: true });
-      const reserved = fs.readdirSync(dir).find((f) => /^game-.+\.port$/.test(f));
-      if (reserved) fs.writeFileSync(path.join(dir, reserved), String(stalePort));
+      const end = Date.now() + 5000;
+      let reserved;
+      while (!reserved && Date.now() < end) {
+        reserved = fs.readdirSync(dir).find((f) => /^game-.+\.port$/.test(f));
+        if (!reserved) await delay(10);
+      }
+      assert.ok(reserved, 'launcher did not reserve its port file');
+      fs.writeFileSync(path.join(dir, reserved), String(stalePort));
       const result = await pending;
       assert.equal(result.ok, true, result.line);
       assert.notEqual(result.port, stalePort);
@@ -97,7 +108,8 @@ test('Godot launch ownership', { skip }, async (t) => {
       assert.equal(reply.data.instance, 'game');
       assert.notEqual(reply.data.port, stalePort);
       assert.equal(Number(fs.readFileSync(path.join(dir, 'game.port'))), stalePort);
-      assert.equal(fs.existsSync(path.join(dir, 'game.pid')), false);
+      assert.equal(fs.existsSync(path.join(dir, 'game.owner.json')), false);
+      assert.deepEqual(fs.readdirSync(path.join(dir, 'sessions')), []);
     });
   } finally {
     old.close();

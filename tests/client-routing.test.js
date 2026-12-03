@@ -11,6 +11,7 @@ const { send } = require('../addons/godot_agent_cli/cli/src/client');
 
 const run = promisify(execFile);
 const cli = path.resolve(__dirname, '../addons/godot_agent_cli/cli/bin/gdli.js');
+const projects = new WeakMap();
 
 async function listen(t, onConnection) {
   const server = net.createServer(onConnection);
@@ -22,7 +23,7 @@ async function listen(t, onConnection) {
   return server.address().port;
 }
 
-async function registryFixture(t, name, target) {
+async function registryFixture(t, name, target, mode = 'game') {
   const requests = [];
   let connections = 0;
   const verb = { name, target, module: 'demo', help: 'read a value' };
@@ -34,6 +35,11 @@ async function registryFixture(t, name, target) {
       buffer += chunk;
       if (!buffer.includes('\n')) return;
       const { id, cmd, params } = JSON.parse(buffer);
+      if (cmd === '__gdli_ready') {
+        const data = { pid: process.pid, port, mode, project: projects.get(t), session: 'default', launch_id: '' };
+        sock.end(JSON.stringify({ id, ok: true, data }) + '\n');
+        return;
+      }
       requests.push(cmd);
       const data = cmd === 'verbs' ? [verb] : params.tokens;
       sock.end(JSON.stringify({ id, ok: true, data }) + '\n');
@@ -44,8 +50,10 @@ async function registryFixture(t, name, target) {
 
 async function cliCommand(t, gamePort, editorPort) {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'gdli-routing-'));
+  projects.set(t, cwd);
   t.after(() => fs.rm(cwd, { recursive: true, force: true }));
   const env = { ...process.env, GDLI_PORT_GAME: String(gamePort), GDLI_PORT_EDITOR: String(editorPort) };
+  delete env.GDLI_SESSION;
   return async (...args) => {
     const { stdout } = await run(process.execPath, [cli, '--json', ...args], { cwd, env, timeout: 10000 });
     return JSON.parse(stdout).data;
@@ -67,7 +75,7 @@ test('--port selects one instance for help, verb discovery and dispatch', async 
 test('--editor and --game discover and execute against the selected registry', async (t) => {
   // The opposite metadata target verifies that the explicit flag also controls dispatch.
   const game = await registryFixture(t, 'demo game', 'editor');
-  const editor = await registryFixture(t, 'demo editor', 'game');
+  const editor = await registryFixture(t, 'demo editor', 'game', 'editor');
   const command = await cliCommand(t, game.port, editor.port);
   for (const [mode, selected] of [['editor', editor], ['game', game]]) {
     const flag = '--' + mode;
@@ -78,6 +86,23 @@ test('--editor and --game discover and execute against the selected registry', a
     if (mode === 'editor') assert.equal(game.connections, 0);
   }
   assert.deepEqual(await command('verbs'), [game.verb]);
+});
+
+test('a running older addon gets an upgrade message before a duplicate launch', async (t) => {
+  const port = await listen(t, (socket) => {
+    socket.once('data', (bytes) => {
+      const request = JSON.parse(bytes);
+      assert.equal(request.cmd, '__gdli_ready');
+      const data = { pid: process.pid, port, mode: 'game', launch_id: '' };
+      socket.end(JSON.stringify({ id: request.id, ok: true, data }) + '\n');
+    });
+  });
+  const command = await cliCommand(t, port, port);
+  await assert.rejects(command('launch', '--game', '--godot', process.execPath), (err) => {
+    assert.match(JSON.parse(err.stdout).error.message, /older GDLI addon.*gdli install/);
+    return true;
+  });
+  await assert.rejects(fs.stat(path.join(projects.get(t), '.gdli', 'launch-game.log')), { code: 'ENOENT' });
 });
 
 test('send decodes a UTF-8 character split across socket reads', async (t) => {

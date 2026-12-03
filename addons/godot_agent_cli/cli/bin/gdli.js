@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
+const { randomUUID } = require('crypto');
+const { currentSession, sessionDir } = require('../src/sessions');
 const { killTracked } = require('../src/processes');
 const { send, projectRoot } = require('../src/client');
 const { fetchRegistry, matchVerb, resolvePort, runningInstance, targetMode, instancePorts, rememberLaunch, clientErr } = require('../src/router');
@@ -14,10 +16,10 @@ const META_VERBS = new Set(['launch', 'status', 'kill', 'check', 'install', 'hel
 const RAW_ARGS = process.argv.slice(2);
 
 function gdliLogPath() {
-  return path.join(projectRoot(process.cwd()), '.gdli', 'failures.log');
+  return path.join(sessionDir(projectRoot()), 'failures.log');
 }
 function sessionPendingPath() {
-  return path.join(projectRoot(process.cwd()), '.gdli', 'session.pending');
+  return path.join(sessionDir(projectRoot()), 'session.pending');
 }
 
 // A new session's marker is written lazily: launch stashes it as "pending", and it's flushed to the log
@@ -114,19 +116,31 @@ function defaultsToHeadless(rest, opts) {
 }
 
 async function autoLaunch(mode, opts, headless) {
-  logSession(headless ? `${mode} (headless)` : mode);
-  const r = await launch.launch({ ...opts, editor: mode === 'editor', game: mode === 'game', headless });
+  // A one-shot process is private. Another shell can neither borrow it nor stop it mid-command.
+  const session = headless ? `auto-${randomUUID()}` : currentSession();
+  const r = await launch.launch({ ...opts, editor: mode === 'editor', game: mode === 'game',
+    headless, session, transient: headless });
   if (r.ok === false || !r.port) {
-    if (headless && r.pid) {
-      const root = projectRoot(opts.cwd);
-      await killTracked(root, mode, r.pid);
-      const log = path.join(root, '.gdli', `launch-${mode}.log`);
-      throw clientErr(`headless ${mode} did not become ready. PID ${r.pid} has exited (check ${log})`);
-    }
     throw clientErr(`auto-launch (${mode}${headless ? ', headless' : ''}) failed: ${r.line}`);
   }
+  if (r.launched) logSession(headless ? `${mode} (headless)` : mode);
   rememberLaunch(mode, r.port);
   return r;
+}
+
+async function stopTransient(instance) {
+  const { mode, pid, session, launch_id } = instance;
+  const root = projectRoot();
+  const stopped = await killTracked(root, mode, pid, session, launch_id);
+  if (!stopped) return;
+  const dir = sessionDir(root, session);
+  fs.rmSync(path.join(dir, `launch-${mode}.log`), { force: true });
+  // Remove only empty directories. Preserve any files written by project code.
+  for (const empty of [path.join(dir, `${mode}.locks`), dir]) {
+    try { fs.rmdirSync(empty); } catch (error) {
+      if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
+    }
+  }
 }
 
 // Guarantee an instance is available to serve this run. Returns a teardown fn (to stop a one-shot
@@ -143,7 +157,7 @@ async function ensureInstance(rest, opts) {
     const mode = autoLaunchMode(rest, opts);
     const r = await autoLaunch(mode, opts, true);
     if (!opts.json) process.stderr.write(`(spawned a headless ${mode} for this command; stopping it after)\n`);
-    return () => killTracked(projectRoot(opts.cwd), mode, r.pid);
+    return () => stopTransient(r);
   }
 
   if (existing) return null;
@@ -152,7 +166,7 @@ async function ensureInstance(rest, opts) {
   if (defaultsToHeadless(rest, opts)) {
     const r = await autoLaunch(mode, opts, true);
     if (!opts.json) process.stderr.write(`(spawned a headless ${mode} for eval; stopping it after)\n`);
-    return () => killTracked(projectRoot(opts.cwd), mode, r.pid);
+    return () => stopTransient(r);
   }
 
   await autoLaunch(mode, opts, false);
@@ -297,6 +311,7 @@ async function handleServerVerb(rest, opts) {
 }
 
 async function main() {
+  currentSession(); // Reject an invalid shell selection before touching files or a listener.
   const { opts, rest } = parseGlobals(process.argv.slice(2));
 
   if (rest.length === 0) {
@@ -315,15 +330,16 @@ async function main() {
   if (head === 'verbs') return handleVerbs(opts);
 
   if (head === 'launch') {
-    logSession(opts.editor ? 'editor' : opts.inEditor ? 'in-editor' : 'game');
     const r = await launch.launch({ ...opts, saveTiming: true });
     if (r.ok === false) { emitErr('launch_failed', r.line, opts); return 1; }
-    fmt.printLine(r.line, opts.json, { launched: true });
+    if (r.launched) logSession(opts.inEditor ? 'in-editor' : r.mode);
+    const { launched, reused, pid, port, session, mode, warning } = r;
+    fmt.printLine(r.line, opts.json, { launched, reused, pid, port, session, mode, warning });
     return 0;
   }
   if (head === 'status') {
     const r = await launch.status(rest[1]);
-    fmt.printLine(r.line, opts.json, { game: r.game, editor: r.editor });
+    fmt.printLine(r.line, opts.json, { game: r.game, editor: r.editor, session: r.session });
     return 0;
   }
   if (head === 'check') return handleCheck(opts);

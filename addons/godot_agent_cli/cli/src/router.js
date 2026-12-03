@@ -1,6 +1,8 @@
-const { probe, send, resolvePorts } = require('./client');
+const { send, resolvePorts, projectRoot } = require('./client');
+const { discover } = require('./discovery');
 
 let discoveredPorts;
+const pinned = new Map();
 function instancePorts() {
   discoveredPorts ??= resolvePorts(process.cwd());
   return discoveredPorts;
@@ -9,6 +11,7 @@ function instancePorts() {
 // Another launch can replace the shared discovery file before this command is sent.
 function rememberLaunch(mode, port) {
   instancePorts()[mode] = port;
+  pinned.set(mode, { mode, port });
 }
 
 function targetMode(opts, target) {
@@ -18,10 +21,13 @@ function targetMode(opts, target) {
 }
 
 async function runningInstance(mode) {
-  const ports = instancePorts();
   for (const candidate of mode ? [mode] : ['game', 'editor']) {
-    const port = ports[candidate];
-    if (await probe(port)) return { mode: candidate, port };
+    if (pinned.has(candidate)) return pinned.get(candidate);
+    const instance = await discover(projectRoot(), candidate);
+    if (instance) {
+      rememberLaunch(candidate, instance.port);
+      return instance;
+    }
   }
   return null;
 }

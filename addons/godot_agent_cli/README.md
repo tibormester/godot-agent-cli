@@ -31,5 +31,6 @@ node addons/godot_agent_cli/cli/bin/gdli.js inspect --editor --depth 1
 | Guide | In the installed add-on | On GitHub |
 | --- | --- | --- |
 | Inspect, playtest, and debug | [CLI manual](cli/README.md) | [Read online](https://github.com/tibormester/godot-agent-cli/blob/main/addons/godot_agent_cli/cli/README.md) |
+| Run parallel playtests | [Named sessions](cli/README.md#run-parallel-sessions) | [Read online](https://github.com/tibormester/godot-agent-cli/blob/main/addons/godot_agent_cli/cli/README.md#run-parallel-sessions) |
 | Add a command for your game | [Plugin guide](cli/docs/PLUGINS.md) | [Read online](https://github.com/tibormester/godot-agent-cli/blob/main/addons/godot_agent_cli/cli/docs/PLUGINS.md) |
 | Give a coding agent a workflow | [Agent skills](skills/) | [Browse skills](https://github.com/tibormester/godot-agent-cli/tree/main/addons/godot_agent_cli/skills) |

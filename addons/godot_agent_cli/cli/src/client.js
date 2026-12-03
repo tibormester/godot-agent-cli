@@ -2,10 +2,12 @@ const net = require('net');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { currentSession, sessionDir, matchesIdentity } = require('./sessions');
 
 const HOST = '127.0.0.1';
 const PORT_GAME = parseInt(process.env.GDLI_PORT_GAME, 10) || 9900;
 const PORT_EDITOR = parseInt(process.env.GDLI_PORT_EDITOR, 10) || 9910;
+const verified = new Map();
 
 function probe(port, host = HOST, timeout = 600) {
   return new Promise((resolve) => {
@@ -62,7 +64,8 @@ function send(port, cmd, params = {}, host = HOST, opts = {}) {
     sock.once('error', fail);
     try {
       sock.connect(port, host, () => {
-        sock.write(JSON.stringify({ id, cmd, params }) + '\n');
+        const expect = opts.expect ?? (cmd === '__gdli_ready' || cmd === '__gdli_shutdown' ? undefined : verified.get(port));
+        sock.write(JSON.stringify({ id, cmd, params, expect }) + '\n');
       });
     } catch (e) {
       fail(e);
@@ -109,17 +112,31 @@ function projectRoot(cwd) {
 
 // Resolve this project's game/editor ports from the per-mode port files the server writes,
 // falling back to the fixed defaults when no file is present.
-function resolvePorts(cwd) {
+function resolvePorts(cwd, session = currentSession()) {
   const root = projectRoot(cwd);
   const read = (mode, fallback) => {
     try {
-      const v = parseInt(fs.readFileSync(path.join(root, '.gdli', `${mode}.port`), 'utf8').trim(), 10);
-      return Number.isInteger(v) && v > 0 ? v : fallback;
+      const v = Number(fs.readFileSync(path.join(sessionDir(root, session), `${mode}.port`), 'utf8').trim());
+      return Number.isInteger(v) && v > 0 && v <= 65535 ? v : null;
     } catch (e) {
-      return fallback;
+      if (e.code !== 'ENOENT') throw e;
+      return session === 'default' ? fallback : null;
     }
   };
   return { game: read('game', PORT_GAME), editor: read('editor', PORT_EDITOR) };
 }
 
-module.exports = { probe, send, HOST, PORT_GAME, PORT_EDITOR, projectRoot, resolvePorts };
+async function identify(port, expected, timeoutMs = 1000, checkLegacy = false) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const reply = await send(port, '__gdli_ready', {}, undefined, { timeoutMs }).catch(() => null);
+  const data = reply?.data;
+  if (checkLegacy && reply?.ok && data?.project == null && data?.session == null &&
+      data?.mode === expected.mode && data.port === port && Number.isInteger(data.pid) && typeof data.launch_id === 'string') {
+    throw new Error(`the ${expected.mode} on port ${port} is running an older GDLI addon. Run 'gdli install' and restart Godot to enable session-aware discovery`);
+  }
+  if (!reply?.ok || !matchesIdentity(reply.data, { ...expected, port })) return null;
+  verified.set(port, reply.data);
+  return reply.data;
+}
+
+module.exports = { probe, send, identify, HOST, PORT_GAME, PORT_EDITOR, projectRoot, resolvePorts };
