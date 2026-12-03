@@ -44,6 +44,10 @@ test('Godot checks sibling imports, loaded named classes, and invalid scripts', 
     'class_name CheckFixtureBase extends Node\nfunc same() -> CheckFixtureBase:\n\treturn self\n');
   fs.writeFileSync(path.join(root, 'actors', 'active.gd'),
     'extends "base.gd"\nconst Base = preload("base.gd")\n');
+  const ignored = path.join(root, 'node_modules');
+  fs.mkdirSync(path.join(ignored, 'dependency'), { recursive: true });
+  fs.writeFileSync(path.join(ignored, '.gdignore'), '');
+  fs.writeFileSync(path.join(ignored, 'dependency', 'broken.gd'), 'extends "missing.gd"\n');
 
   const imported = spawnSync(godot, ['--headless', '--path', root, '--import'], { encoding: 'utf8' });
   assert.equal(imported.status, 0, imported.stderr);

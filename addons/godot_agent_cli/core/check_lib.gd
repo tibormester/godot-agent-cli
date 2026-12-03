@@ -32,6 +32,8 @@ static func _compiles(path: String) -> bool:
 
 static func _gd_files(dir_path: String) -> Array:
 	var out := []
+	if FileAccess.file_exists(dir_path.path_join(".gdignore")):
+		return out
 	var d := DirAccess.open(dir_path)
 	if d == null:
 		return out
