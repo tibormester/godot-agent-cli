@@ -15,6 +15,13 @@ static func err(code: String, message: String) -> Dictionary:
 static func is_err(v: Variant) -> bool:
 	return v is Dictionary and v.get(ERR_KEY, false) == true
 
+static func checked_result(entry: Dictionary, result: Variant) -> Variant:
+	var expected: int = entry["meta"].get("result_type", -1)
+	if expected >= 0 and typeof(result) != expected and not is_err(result):
+		return err("handler_error", "%s returned %s, expected %s" % [
+			entry["name"], type_string(typeof(result)), type_string(expected)])
+	return result
+
 func set_disabled(modules: Array) -> void:
 	_disabled.clear()
 	for m in modules:

@@ -12,7 +12,7 @@ test('Godot runtime regressions', { skip }, async (t) => {
   const addon = 'addons/godot_agent_cli';
   fs.cpSync(path.join(__dirname, '..', addon), path.join(root, addon), { recursive: true });
   fs.mkdirSync(path.join(root, 'tests'));
-  for (const file of ['codec_round_trip.gd', 'input_ref_coordinates.gd', 'listener_policy.gd', 'listener_policy.tscn']) {
+  for (const file of ['codec_round_trip.gd', 'node_operations.gd', 'input_ref_coordinates.gd', 'input_drag.gd', 'listener_policy.gd', 'listener_policy.tscn']) {
     fs.copyFileSync(path.join(__dirname, file), path.join(root, 'tests', file));
   }
   fs.writeFileSync(path.join(root, 'project.godot'), [
@@ -31,8 +31,14 @@ test('Godot runtime regressions', { skip }, async (t) => {
   await t.test('codec round trips', () => {
     assert.match(run('--script', 'res://tests/codec_round_trip.gd'), /Passed .* codec round trips/);
   });
+  await t.test('node operation responses', () => {
+    assert.match(run('--script', 'res://tests/node_operations.gd'), /Passed node operation protocol checks/);
+  });
   await t.test('reference clicks and drags', () => {
     assert.match(run('--script', 'res://tests/input_ref_coordinates.gd'), /Passed reference click/);
+  });
+  await t.test('drag delivery to application input', () => {
+    assert.match(run('--script', 'res://tests/input_drag.gd'), /Passed drag event masks/);
   });
   await t.test('development listener', () => {
     assert.match(run('res://tests/listener_policy.tscn'), /preserved its UTF-8 ID/);

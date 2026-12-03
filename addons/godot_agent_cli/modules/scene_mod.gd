@@ -6,6 +6,7 @@ var s
 func register_into(server) -> void:
 	s = server
 	s.registry.register("scene", "scene tree", _tree, {
+		"result_type": TYPE_DICTIONARY,
 		"help": "the scene tree (name/type/path/script), rooted at the scene.",
 		"target": "auto",
 		"args": [
@@ -14,6 +15,7 @@ func register_into(server) -> void:
 		],
 	})
 	s.registry.register("scene", "scene load", _load, {
+		"result_type": TYPE_DICTIONARY,
 		"help": "open a scene (editor) / change the running scene (game). Default = main scene.",
 		"target": "auto", "async": true,
 		"args": [
@@ -22,6 +24,7 @@ func register_into(server) -> void:
 		],
 	})
 	s.registry.register("scene", "scene save", _save, {
+		"result_type": TYPE_DICTIONARY,
 		"help": "persist the scene to its .tscn (editor save; game pack+save).",
 		"target": "editor",
 		"args": [{"name": "--path", "type": "string", "required": false, "default": "", "help": "save-as path"}],

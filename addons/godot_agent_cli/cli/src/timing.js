@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { projectRoot } = require('./client');
+const { targetMode } = require('./router');
 
 const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_WARNING_MS = 0;
@@ -55,12 +56,6 @@ function saveSessionTiming(cwd, mode, timing) {
   };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(current, null, 2) + '\n');
-}
-
-function targetMode(opts, target) {
-  if (opts.editor || target === 'editor') return 'editor';
-  if (opts.game || target === 'game') return 'game';
-  return null;
 }
 
 function resolveTiming(opts, target) {

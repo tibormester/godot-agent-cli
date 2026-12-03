@@ -1,31 +1,33 @@
 const { probe, send, resolvePorts } = require('./client');
 
-let _ports = null;
-function ports() {
-  if (!_ports) _ports = resolvePorts(process.cwd());
-  return _ports;
+let discoveredPorts;
+function instancePorts() {
+  discoveredPorts ??= resolvePorts(process.cwd());
+  return discoveredPorts;
 }
 
-// After an auto-launch the server writes a fresh ephemeral .gdli/<mode>.port; drop the cache so the
-// next lookup re-reads it.
-function resetPorts() {
-  _ports = null;
+// Another launch can replace the shared discovery file before this command is sent.
+function rememberLaunch(mode, port) {
+  instancePorts()[mode] = port;
 }
 
-async function availablePort() {
-  const { game, editor } = ports();
-  if (await probe(game)) return game;
-  if (await probe(editor)) return editor;
+function targetMode(opts, target) {
+  if (opts.game) return 'game';
+  if (opts.editor) return 'editor';
+  return target === 'game' || target === 'editor' ? target : null;
+}
+
+async function runningInstance(mode) {
+  const ports = instancePorts();
+  for (const candidate of mode ? [mode] : ['game', 'editor']) {
+    const port = ports[candidate];
+    if (await probe(port)) return { mode: candidate, port };
+  }
   return null;
 }
 
-async function fetchRegistry(sendOpts = {}, portOverride = null) {
-  const port = portOverride ?? await availablePort();
-  if (port == null) {
-    const e = new Error('no instance running (gdli launch)');
-    e.code = 'no_instance';
-    throw e;
-  }
+async function fetchRegistry(opts, sendOpts) {
+  const port = await resolvePort('auto', opts);
   const res = await send(port, 'verbs', {}, undefined, sendOpts);
   if (!res.ok) {
     const e = new Error((res.err && res.err.message) || 'failed to fetch registry');
@@ -61,20 +63,12 @@ function clientErr(message) {
 // Resolve the port for a verb given its target policy + global overrides.
 async function resolvePort(target, opts) {
   if (opts.port != null) return opts.port;
-  const { game, editor } = ports();
-  if (opts.game) return ensureUp(game, 'game instance not running');
-  if (opts.editor) return ensureUp(editor, 'editor instance not running (gdli launch)');
-  if (target === 'game') return ensureUp(game, 'game instance not running');
-  if (target === 'editor') return ensureUp(editor, 'editor instance not running (gdli launch)');
-  // auto
-  if (await probe(game)) return game;
-  if (await probe(editor)) return editor;
-  throw clientErr('no instance running (gdli launch)');
+  const mode = targetMode(opts, target);
+  const up = await runningInstance(mode);
+  if (up) return up.port;
+  const e = clientErr(mode ? `${mode} instance not running (gdli launch)` : 'no instance running (gdli launch)');
+  e.code = 'no_instance';
+  throw e;
 }
 
-async function ensureUp(port, msg) {
-  if (await probe(port)) return port;
-  throw clientErr(msg);
-}
-
-module.exports = { fetchRegistry, matchVerb, resolvePort, clientErr, resetPorts };
+module.exports = { fetchRegistry, matchVerb, resolvePort, runningInstance, targetMode, instancePorts, rememberLaunch, clientErr };

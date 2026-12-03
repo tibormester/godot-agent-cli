@@ -35,37 +35,46 @@ function send(port, cmd, params = {}, host = HOST, opts = {}) {
     const timeoutMs = Math.max(1, Number(opts.timeoutMs ?? 30000));
     const warningMs = Math.max(0, Number(opts.warningMs ?? 0));
     const settleAllowanceMs = Math.max(0, Number(opts.settleAllowanceMs ?? 0));
-    const startedAt = Date.now();
+    const startedAt = performance.now();
+    const elapsedMs = () => Math.round(performance.now() - startedAt);
     let warningTimer = null;
-    const fail = (e) => {
-      if (settled) return;
+    const finish = () => {
       settled = true;
+      clearTimeout(deadlineTimer);
       if (warningTimer) clearTimeout(warningTimer);
       sock.destroy();
+    };
+    const fail = (e) => {
+      if (settled) return;
+      finish();
       reject(e);
     };
+    const timeout = () => fail(new Error(`request timed out after ${timeoutMs}ms`));
+    const deadlineTimer = setTimeout(timeout, timeoutMs);
     if (warningMs > 0) {
       warningTimer = setTimeout(() => {
         if (settled) return;
         warned = true;
-        if (opts.onWarning) opts.onWarning(Date.now() - startedAt, { settleAllowanceMs });
+        if (opts.onWarning) opts.onWarning(elapsedMs(), { settleAllowanceMs });
       }, warningMs);
     }
-    sock.setTimeout(timeoutMs);
     sock.setEncoding('utf8');
     sock.once('error', fail);
-    sock.once('timeout', () => fail(new Error(`request timed out after ${timeoutMs}ms`)));
-    sock.connect(port, host, () => {
-      sock.write(JSON.stringify({ id, cmd, params }) + '\n');
-    });
+    try {
+      sock.connect(port, host, () => {
+        sock.write(JSON.stringify({ id, cmd, params }) + '\n');
+      });
+    } catch (e) {
+      fail(e);
+      return;
+    }
     sock.on('data', (chunk) => {
+      if (performance.now() - startedAt >= timeoutMs) return timeout();
       buffer += chunk;
       const idx = buffer.indexOf('\n');
       if (idx === -1) return;
       const line = buffer.slice(0, idx);
-      settled = true;
-      if (warningTimer) clearTimeout(warningTimer);
-      sock.destroy();
+      finish();
       let msg;
       try {
         msg = JSON.parse(line);
@@ -75,7 +84,7 @@ function send(port, cmd, params = {}, host = HOST, opts = {}) {
       if (warned && msg && typeof msg === 'object') {
         msg.warning = msg.warning || {
           code: 'slow_command',
-          elapsed_ms: Date.now() - startedAt,
+          elapsed_ms: elapsedMs(),
           settle_allowance_ms: settleAllowanceMs,
         };
       }

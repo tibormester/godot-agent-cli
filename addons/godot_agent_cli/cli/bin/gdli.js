@@ -2,8 +2,8 @@
 const fs = require('fs');
 const path = require('path');
 const { killTracked } = require('../src/processes');
-const { send, projectRoot, probe, resolvePorts } = require('../src/client');
-const { fetchRegistry, matchVerb, resolvePort, clientErr, resetPorts } = require('../src/router');
+const { send, projectRoot } = require('../src/client');
+const { fetchRegistry, matchVerb, resolvePort, runningInstance, targetMode, instancePorts, rememberLaunch, clientErr } = require('../src/router');
 const launch = require('../src/launch');
 const install = require('../src/install');
 const fmt = require('../src/format');
@@ -59,7 +59,7 @@ function emitErr(code, message, opts) {
 function targetForPort(port, opts) {
   if (opts.game) return 'game';
   if (opts.editor) return 'editor';
-  const ps = resolvePorts(process.cwd());
+  const ps = instancePorts();
   if (port === ps.game) return 'game';
   if (port === ps.editor) return 'editor';
   return 'auto';
@@ -100,19 +100,9 @@ function parseGlobals(argv) {
 
 // --- Auto-launch: if a verb needs a live instance and none is up, spawn one (default behavior).
 // Mode follows the verb's target — editor-only built-ins get an editor, everything else a game.
-async function anyInstanceUp() {
-  const { game, editor } = resolvePorts(process.cwd());
-  if (await probe(game)) return 'game';
-  if (await probe(editor)) return 'editor';
-  return null;
-}
-
 function autoLaunchMode(rest, opts) {
-  if (opts.editor) return 'editor';
-  if (opts.game) return 'game';
-  if (rest[0] === 'file') return 'editor';
-  if (rest[0] === 'scene' && rest[1] === 'save') return 'editor';
-  return 'game';
+  const editorVerb = rest[0] === 'file' || (rest[0] === 'scene' && rest[1] === 'save');
+  return targetMode(opts, editorVerb ? 'editor' : 'game');
 }
 
 function defaultsToHeadless(rest, opts) {
@@ -135,7 +125,7 @@ async function autoLaunch(mode, opts, headless) {
     }
     throw clientErr(`auto-launch (${mode}${headless ? ', headless' : ''}) failed: ${r.line}`);
   }
-  resetPorts();
+  rememberLaunch(mode, r.port);
   return r;
 }
 
@@ -143,11 +133,11 @@ async function autoLaunch(mode, opts, headless) {
 // headless instance) or null. With --headless, the spawned instance is transient and stopped after.
 async function ensureInstance(rest, opts) {
   if (opts.port != null) return null; // explicit target — assume the caller manages it
-  const existing = await anyInstanceUp();
+  const existing = await runningInstance(targetMode(opts));
 
   if (opts.headless) {
     if (existing) {
-      if (!opts.json) process.stderr.write(`note: ${existing} already running — --headless ignored, using it\n`);
+      if (!opts.json) process.stderr.write(`note: ${existing.mode} already running — --headless ignored, using it\n`);
       return null;
     }
     const mode = autoLaunchMode(rest, opts);
@@ -175,11 +165,9 @@ async function ensureInstance(rest, opts) {
 // (any running instance satisfies it) and when not auto-launching.
 async function ensureTarget(target, opts) {
   if (opts.headless || opts.port != null) return;
-  const mode = (opts.editor || target === 'editor') ? 'editor'
-    : (opts.game || target === 'game') ? 'game' : null;
+  const mode = targetMode(opts, target);
   if (mode == null) return;
-  const { game, editor } = resolvePorts(process.cwd());
-  if (await probe(mode === 'editor' ? editor : game)) return;
+  if (await runningInstance(mode)) return;
   await autoLaunch(mode, opts, false);
   if (!opts.json) process.stderr.write(`(auto-launched ${mode} for ${target}-target verb; 'gdli kill' to stop)\n`);
 }
@@ -188,9 +176,9 @@ async function handleHelp(rest, opts) {
   const verbName = rest.join(' ');
   let registry = null;
   try {
-    registry = await fetchRegistry(timing.sendOptions(opts, 'auto'), opts.port);
+    registry = await fetchRegistry(opts, timing.sendOptions(opts, 'auto'));
   } catch (e) {
-    if (opts.port != null) throw e;
+    if (opts.port != null || opts.game || opts.editor || e.code !== 'no_instance') throw e;
     // no instance: static usage only
     fmt.printLine(fmt.STATIC_USAGE, opts.json, { usage: 'offline' });
     return 0;
@@ -218,7 +206,7 @@ async function withInstance(rest, opts, action) {
 }
 
 async function handleVerbs(opts) {
-  const registry = await withInstance(['verbs'], opts, () => fetchRegistry(timing.sendOptions(opts, 'auto'), opts.port));
+  const registry = await withInstance(['verbs'], opts, () => fetchRegistry(opts, timing.sendOptions(opts, 'auto')));
   fmt.printLine(fmt.renderRegistry(registry), opts.json, registry);
   return 0;
 }
@@ -287,7 +275,7 @@ async function handleCheck(opts) {
 
 async function handleServerVerb(rest, opts) {
   const { name, res } = await withInstance(rest, opts, async () => {
-    const registry = await fetchRegistry(timing.sendOptions(opts, 'auto'), opts.port);
+    const registry = await fetchRegistry(opts, timing.sendOptions(opts, 'auto'));
     const verb = matchVerb(registry, rest);
     if (!verb) {
       throw clientErr(`unknown verb: ${rest.join(' ')}`);
@@ -329,9 +317,9 @@ async function main() {
   if (head === 'launch') {
     logSession(opts.editor ? 'editor' : opts.inEditor ? 'in-editor' : 'game');
     const r = await launch.launch({ ...opts, saveTiming: true });
-    if (r.ok === false) recordFailure('launch_failed', r.line);
-    fmt.printLine(r.line, opts.json, { launched: r.ok !== false });
-    return r.ok === false ? 1 : 0;
+    if (r.ok === false) { emitErr('launch_failed', r.line, opts); return 1; }
+    fmt.printLine(r.line, opts.json, { launched: true });
+    return 0;
   }
   if (head === 'status') {
     const r = await launch.status(rest[1]);

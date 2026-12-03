@@ -42,6 +42,7 @@ Call `server.registry.register(module, name, handler, meta)` once per command.
 | `meta.target` | `game` for gameplay, `editor` for editor operations, or `auto` for a command that works in either process. Automatic routing prefers a running game. |
 | `meta.args` | An array of argument definitions with `name`, `type`, `required`, optional `default`, and `help`. Supported types are `string`, `int`, `float`, `bool`, and `json`. |
 | `meta.async` | Set to `true` when the handler awaits a frame, signal, or other asynchronous operation. |
+| `meta.result_type` | Optional Godot Variant type for successful results. For example, `TYPE_DICTIONARY` makes a missing dictionary a `handler_error`. Omit it for commands that can return several types, including `null`. |
 
 A name such as `path` declares a positional argument. A name such as `--root` declares a flag. The handler reads these as `params["path"]` and `params["root"]`. For optional arguments, use `params.get("root", ".")` or supply a default in the definition.
 

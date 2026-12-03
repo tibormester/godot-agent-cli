@@ -3,6 +3,8 @@ extends RefCounted
 ## as to a user. Game-pinned (inert in the editor). Positions from x/y or --ref (@eN -> node center).
 
 var s
+# Input.parse_input_event buffers events, so a queued press may not yet appear in Input's state.
+var _held_buttons := 0
 
 func register_into(server) -> void:
 	s = server
@@ -106,19 +108,28 @@ func _button_index(name: String) -> int:
 		_: return MOUSE_BUTTON_LEFT
 
 func _mouse_button(pos: Vector2, idx: int, pressed: bool, p: Dictionary) -> void:
+	if idx <= MOUSE_BUTTON_MIDDLE: # Wheel ticks do not change which buttons are held.
+		var mask := 1 << (idx - 1)
+		if pressed:
+			_held_buttons |= mask
+		else:
+			_held_buttons &= ~mask
 	var ev := InputEventMouseButton.new()
 	ev.button_index = idx
+	ev.button_mask = _held_buttons
 	ev.pressed = pressed
 	ev.position = pos
 	ev.global_position = pos
 	_apply_mods(ev, p)
 	Input.parse_input_event(ev)
 
-func _motion(pos: Vector2, relative: Vector2) -> void:
+func _motion(pos: Vector2, relative: Vector2, p: Dictionary) -> void:
 	var ev := InputEventMouseMotion.new()
+	ev.button_mask = _held_buttons
 	ev.position = pos
 	ev.global_position = pos
 	ev.relative = relative
+	_apply_mods(ev, p)
 	Input.parse_input_event(ev)
 
 func _click(p: Dictionary) -> Variant:
@@ -127,7 +138,7 @@ func _click(p: Dictionary) -> Variant:
 	var pos = _pos(p)
 	if s.is_err(pos): return pos
 	var idx := _button_index(str(p.get("button", "left")))
-	_motion(pos, Vector2.ZERO)
+	_motion(pos, Vector2.ZERO, p)
 	_mouse_button(pos, idx, true, p)
 	_mouse_button(pos, idx, false, p)
 	return {"clicked": [pos.x, pos.y], "button": str(p.get("button", "left"))}
@@ -140,9 +151,9 @@ func _drag(p: Dictionary) -> Variant:
 	var b = _pos2(p)
 	if s.is_err(b): return b
 	var idx := _button_index(str(p.get("button", "left")))
-	_motion(a, Vector2.ZERO)
+	_motion(a, Vector2.ZERO, p)
 	_mouse_button(a, idx, true, p)
-	_motion(b, b - a)
+	_motion(b, b - a, p)
 	if not bool(p.get("hold", false)):
 		_mouse_button(b, idx, false, p)
 	return {"from": [a.x, a.y], "to": [b.x, b.y], "held": bool(p.get("hold", false))}
@@ -153,7 +164,7 @@ func _release(p: Dictionary) -> Variant:
 	var pos = _pos(p)
 	if s.is_err(pos): return pos
 	var idx := _button_index(str(p.get("button", "left")))
-	_motion(pos, Vector2.ZERO)
+	_motion(pos, Vector2.ZERO, p)
 	_mouse_button(pos, idx, false, p)
 	return {"released": [pos.x, pos.y], "button": str(p.get("button", "left"))}
 
@@ -162,7 +173,7 @@ func _hover(p: Dictionary) -> Variant:
 		return s.err("game_only", "input runs on the game instance")
 	var pos = _pos(p)
 	if s.is_err(pos): return pos
-	_motion(pos, Vector2.ZERO)
+	_motion(pos, Vector2.ZERO, p)
 	return {"hover": [pos.x, pos.y]}
 
 func _key(p: Dictionary) -> Variant:

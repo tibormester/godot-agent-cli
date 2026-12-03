@@ -39,6 +39,7 @@ var _marks := {}              # mark name -> snapshot (named diff checkpoints)
 var _global_ignores: Array = [] # process-local diff ignore globs; changed via ignore add/remove/clear
 var _config_mtime := 0
 var _bound_port := 0          # actual port we ended up listening on
+var _launch_id := OS.get_environment("GDLI_LAUNCH_ID")
 
 # --- Lifecycle ---
 
@@ -106,6 +107,13 @@ func _write_port_file(port: int) -> void:
 	if f != null:
 		f.store_string(str(port))
 		f.close()
+	# The launcher also reserves a launch-specific port file for its startup handshake.
+	# READ_WRITE only opens an existing file, so a late startup cannot recreate it.
+	if not _launch_id.is_empty() and _launch_id.is_valid_filename():
+		var launch_file := FileAccess.open("res://.gdli/%s-%s.port" % [mode, _launch_id], FileAccess.READ_WRITE)
+		if launch_file != null:
+			launch_file.store_line(str(port))
+			launch_file.close()
 
 func _discover_plugins() -> void:
 	# Convention: any other addon dropping a `gdli_module.gd` (with register_into(server)) is
@@ -174,6 +182,12 @@ func _handle(c: Dictionary, line: String) -> void:
 
 func _dispatch(c: Dictionary, id: String, cmd: String, params: Dictionary) -> void:
 	_maybe_reload_config()
+	if cmd == "__gdli_ready":
+		_send(c, {"id": id, "ok": true, "data": {
+			"launch_id": _launch_id, "pid": OS.get_process_id(),
+			"mode": "editor" if is_editor() else "game", "port": _bound_port,
+		}})
+		return
 	if cmd == "__gdli_run":
 		var tokens: Variant = params.get("tokens", [])
 		if not (tokens is Array):
@@ -220,6 +234,7 @@ func _dispatch(c: Dictionary, id: String, cmd: String, params: Dictionary) -> vo
 		result = await handler.call(params)
 	else:
 		result = handler.call(params)
+	result = Registry.checked_result(e, result)
 	if Registry.is_err(result):
 		_reply_err(c, id, str(result.get("code", "handler_error")), str(result.get("message", "")))
 		return
@@ -467,7 +482,7 @@ func _call_sync_with_core(entry: Dictionary, params: Dictionary) -> Variant:
 			diff_mark = dv
 		else:
 			before = _scene_snapshot(ignores)
-	var result: Variant = (entry["handler"] as Callable).call(params)
+	var result: Variant = Registry.checked_result(entry, (entry["handler"] as Callable).call(params))
 	if Registry.is_err(result):
 		return result
 	if not want_diff and mark_name.is_empty():
@@ -500,6 +515,7 @@ func _call_with_core(entry: Dictionary, params: Dictionary) -> Variant:
 		result = await (entry["handler"] as Callable).call(params)
 	else:
 		result = (entry["handler"] as Callable).call(params)
+	result = Registry.checked_result(entry, result)
 	if Registry.is_err(result):
 		return result
 	if not want_diff and mark_name.is_empty():

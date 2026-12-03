@@ -22,17 +22,12 @@ async function listen(t, onConnection) {
   return server.address().port;
 }
 
-test('--port selects one instance for help, verb discovery and dispatch', async (t) => {
-  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'gdli-port-'));
-  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
-  let otherConnections = 0;
-  const otherPort = await listen(t, (sock) => {
-    otherConnections++;
-    sock.end();
-  });
+async function registryFixture(t, name, target) {
   const requests = [];
-  const verb = { name: 'demo read', target: 'editor', module: 'demo', help: 'read a value' };
+  let connections = 0;
+  const verb = { name, target, module: 'demo', help: 'read a value' };
   const port = await listen(t, (sock) => {
+    connections++;
     let buffer = '';
     sock.setEncoding('utf8');
     sock.on('data', (chunk) => {
@@ -44,18 +39,45 @@ test('--port selects one instance for help, verb discovery and dispatch', async 
       sock.end(JSON.stringify({ id, ok: true, data }) + '\n');
     });
   });
-  async function command(...args) {
-    const { stdout } = await run(process.execPath, [cli, '--port', String(port), '--json', ...args], {
-      cwd, env: { ...process.env, GDLI_PORT_GAME: String(otherPort), GDLI_PORT_EDITOR: String(otherPort) },
-      timeout: 10000,
-    });
+  return { port, verb, requests, get connections() { return connections; } };
+}
+
+async function cliCommand(t, gamePort, editorPort) {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'gdli-routing-'));
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  const env = { ...process.env, GDLI_PORT_GAME: String(gamePort), GDLI_PORT_EDITOR: String(editorPort) };
+  return async (...args) => {
+    const { stdout } = await run(process.execPath, [cli, '--json', ...args], { cwd, env, timeout: 10000 });
     return JSON.parse(stdout).data;
+  };
+}
+
+test('--port selects one instance for help, verb discovery and dispatch', async (t) => {
+  const other = await registryFixture(t, 'other', 'auto');
+  const selected = await registryFixture(t, 'demo read', 'editor');
+  const command = await cliCommand(t, other.port, other.port);
+  const flags = ['--port', String(selected.port), '--game'];
+  assert.deepEqual(await command('help', 'demo', 'read', ...flags), selected.verb);
+  assert.deepEqual(await command('verbs', ...flags), [selected.verb]);
+  assert.deepEqual(await command('demo', 'read', ...flags), ['demo', 'read']);
+  assert.deepEqual(selected.requests, ['verbs', 'verbs', 'verbs', '__gdli_run']);
+  assert.equal(other.connections, 0);
+});
+
+test('--editor and --game discover and execute against the selected registry', async (t) => {
+  // The opposite metadata target verifies that the explicit flag also controls dispatch.
+  const game = await registryFixture(t, 'demo game', 'editor');
+  const editor = await registryFixture(t, 'demo editor', 'game');
+  const command = await cliCommand(t, game.port, editor.port);
+  for (const [mode, selected] of [['editor', editor], ['game', game]]) {
+    const flag = '--' + mode;
+    assert.deepEqual(await command('verbs', flag), [selected.verb]);
+    assert.deepEqual(await command('help', 'demo', mode, flag), selected.verb);
+    assert.deepEqual(await command('demo', mode, flag), ['demo', mode]);
+    assert.deepEqual(selected.requests, ['verbs', 'verbs', 'verbs', '__gdli_run']);
+    if (mode === 'editor') assert.equal(game.connections, 0);
   }
-  assert.deepEqual(await command('help', 'demo', 'read'), verb);
-  assert.deepEqual(await command('verbs'), [verb]);
-  assert.deepEqual(await command('demo', 'read'), ['demo', 'read']);
-  assert.deepEqual(requests, ['verbs', 'verbs', 'verbs', '__gdli_run']);
-  assert.equal(otherConnections, 0);
+  assert.deepEqual(await command('verbs'), [game.verb]);
 });
 
 test('send decodes a UTF-8 character split across socket reads', async (t) => {
@@ -70,4 +92,24 @@ test('send decodes a UTF-8 character split across socket reads', async (t) => {
     });
   });
   assert.deepEqual(await send(port, 'read'), { ok: true, data });
+});
+
+test('partial response traffic cannot extend the response deadline', async (t) => {
+  const port = await listen(t, (sock) => {
+    // Windows may reset the peer when the client closes with fragments in flight.
+    sock.on('error', (err) => assert.equal(err.code, 'ECONNRESET'));
+    sock.once('data', () => {
+      sock.write('{"ok":');
+      const fragments = setInterval(() => sock.write(' '), 20);
+      const end = setTimeout(() => {
+        clearInterval(fragments);
+        sock.end('true}\n');
+      }, 450);
+      sock.once('close', () => {
+        clearInterval(fragments);
+        clearTimeout(end);
+      });
+    });
+  });
+  await assert.rejects(send(port, 'read', {}, undefined, { timeoutMs: 150 }), /timed out after 150ms/);
 });

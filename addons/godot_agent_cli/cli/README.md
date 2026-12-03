@@ -57,7 +57,7 @@ The editor plugin and the game’s autoload listen on `127.0.0.1` when you use t
 
 The CLI finds the project’s port files in `.gdli/`. Most commands use the game when it is running and fall back to the open editor scene. Use `--game` or `--editor` to choose a mode, or `--port <number>` to send command discovery and execution to a specific local instance. Player input runs in the game. File commands and `scene save` normally go to the editor.
 
-You can start and stop a scene with Godot’s usual editor controls. To have GDLI start Godot, set `GODOT_BIN` to the full path of your Godot executable, or supply it with `--godot`.
+You can start and stop a scene with Godot’s usual editor controls. To have GDLI start Godot, set `GODOT_BIN` to the full path of your Godot executable, or supply it with `--godot`. Keep the CLI and the project’s addon updated together. On launch, the addon must confirm its launch ID, process ID, mode, and port before the CLI reports readiness.
 
 | Task | Command |
 | --- | --- |
@@ -67,7 +67,7 @@ You can start and stop a scene with Godot’s usual editor controls. To have GDL
 | Stop a game started through the editor | `gdli kill --in-editor` |
 | Stop a standalone game launched by GDLI | `gdli kill --game` |
 
-If a command needs a live process, GDLI can launch one automatically. With the game and editor closed, bare `eval` starts a headless game. Use `--headless` to request that mode for another command. An existing session takes precedence. To limit how long the CLI waits for a response, pass `--timeout 10s`. Use `--timewarning 5s` for a progress warning. These flags accept `ms`, `s`, and `m`, and can be set on `launch` as session defaults.
+If a command needs a live process, GDLI can launch one automatically. With the game and editor closed, bare `eval` starts a headless game. Use `--headless` to request that mode for another command. An existing session in the selected mode takes precedence. Pass `--timeout 10s` to allow ten seconds per request to connect and receive a complete response. Use `--timewarning 5s` for a progress warning. These flags accept `ms`, `s`, and `m`, and can be set on `launch` as session defaults. Requested settle time for `--diff` or `--mark` is added to both budgets.
 
 ## Check scripts and run GDScript
 

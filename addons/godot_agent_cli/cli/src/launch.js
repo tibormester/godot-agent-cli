@@ -1,4 +1,5 @@
 const { spawn } = require('child_process');
+const { randomUUID } = require('crypto');
 const { once } = require('events');
 const fs = require('fs');
 const path = require('path');
@@ -6,9 +7,6 @@ const { probe, send, resolvePorts, projectRoot } = require('./client');
 const timing = require('./timing');
 const { terminateProcess, killTracked } = require('./processes');
 
-// Default to the GUI exe (single process) NOT the _console.exe wrapper: the wrapper relaunches
-// the editor as a sibling process the pid-tree kill misses, leaving orphan windows. Set GODOT_BIN
-// to the _console variant if you need stdout in the launch log.
 const DEFAULT_GODOT =
   process.env.GODOT_BIN ||
   'C:\\Program Files (x86)\\Godot\\Godot_v4.7-stable_mono_win64\\Godot_v4.7-stable_mono_win64\\Godot_v4.7-stable_mono_win64.exe';
@@ -71,10 +69,54 @@ async function launch(opts) {
 
   const dir = gdliDir(root);
   const logPath = path.join(dir, `launch-${mode}.log`);
+  const launchId = randomUUID();
+  const portFile = path.join(dir, `${mode}-${launchId}.port`);
+  fs.writeFileSync(portFile, '', { flag: 'wx' });
+  try {
+    const child = await startTracked(godot, args, dir, mode, logPath, launchId);
+    const tag = opts.headless ? `${mode} (headless)` : mode;
+    const deadline = Date.now() + 40000;
+    while (Date.now() < deadline) {
+      if (child.exitCode != null || child.signalCode != null) {
+        await killTracked(root, mode, child.pid);
+        return { line: `${mode} exited during launch (check ${logPath})`, ok: false };
+      }
+      const port = Number(fs.readFileSync(portFile, 'utf8').split('\n', 1)[0].trim());
+      if (Number.isInteger(port) && port > 0 && port <= 65535) {
+        const identity = await send(port, '__gdli_ready', {}, undefined, {
+          timeoutMs: Math.min(1000, deadline - Date.now()),
+        }).catch(() => null);
+        const data = identity?.data;
+        if (identity?.ok === true && data?.launch_id === launchId && data.pid === child.pid &&
+            data.mode === mode && data.port === port) {
+          return { line: `launched ${tag} pid=${child.pid} port=${port}`, ok: true, port, mode, pid: child.pid };
+        }
+      }
+      await sleep(300);
+    }
+    return {
+      line: `${tag} pid=${child.pid} did not confirm readiness within 40s (check ${logPath})`,
+      ok: false, port: null, mode, pid: child.pid,
+    };
+  } finally {
+    fs.rmSync(portFile, { force: true });
+  }
+}
+
+async function startTracked(godot, args, dir, mode, logPath, launchId) {
+  // The official Windows console wrapper starts the engine in another process.
+  // Spawn its sibling engine directly so the tracked PID serves the handshake.
+  if (process.platform === 'win32' && /^godot(?:_v[\w.+-]+)?_console\.exe$/i.test(path.basename(godot))) {
+    const engine = godot.replace(/_console\.exe$/i, '.exe');
+    if (fs.existsSync(engine)) godot = engine;
+  }
   const fd = fs.openSync(logPath, 'w');
   let child;
   try {
-    child = spawn(godot, args, { detached: true, stdio: ['ignore', fd, fd] });
+    child = spawn(godot, args, {
+      detached: true, stdio: ['ignore', fd, fd],
+      env: { ...process.env, GDLI_LAUNCH_ID: launchId },
+    });
     await once(child, 'spawn');
   } finally {
     fs.closeSync(fd);
@@ -91,30 +133,7 @@ async function launch(opts) {
     throw error;
   }
 
-  // The server writes .gdli/<mode>.port once it binds; wait for that file, then probe its port.
-  const portFile = path.join(dir, `${mode}.port`);
-  const deadline = Date.now() + 40000;
-  let port = null;
-  while (Date.now() < deadline) {
-    if (child.exitCode != null || child.signalCode != null) {
-      await killTracked(root, mode, child.pid);
-      return { line: `${mode} exited during launch (check ${logPath})`, ok: false };
-    }
-    if (fs.existsSync(portFile)) {
-      const p = parseInt(fs.readFileSync(portFile, 'utf8').trim(), 10);
-      if (p && (await probe(p))) { port = p; break; }
-    }
-    await sleep(300);
-  }
-
-  const tag = opts.headless ? `${mode} (headless)` : mode;
-  if (port) {
-    return { line: `launched ${tag} pid=${child.pid} port=${port}`, ok: true, port, mode, pid: child.pid };
-  }
-  return {
-    line: `warning: ${tag} pid=${child.pid} did not report a port within 40s (still running, check ${logPath})`,
-    ok: true, port: null, mode, pid: child.pid,
-  };
+  return child;
 }
 
 async function status(pathArg) {

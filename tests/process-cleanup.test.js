@@ -43,6 +43,16 @@ async function runCli(dir, args, preload) {
   }
 }
 
+test('launch reports an error and clears tracking if the process exits before readiness', async (t) => {
+  const { dir, file } = project(t);
+  // Node exits immediately when given Godot's --headless flag.
+  const { status, result } = await runCli(dir, ['launch', '--headless', '--godot', process.execPath]);
+  assert.equal(status, 1);
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'launch_failed');
+  assert.equal(fs.existsSync(file), false);
+});
+
 // Inject an OS failure only for the disposable target. Leave liveness checks intact.
 function denyTermination(pid) {
   return `
