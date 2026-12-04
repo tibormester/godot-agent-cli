@@ -191,10 +191,14 @@ function packetById(root, id) {
   const entry = lookup(root, id);
   return loadPacket(root, entry.source, entry.slot);
 }
-function packetSummaries(root, {limit = 10, offset = 0} = {}) {
-  return allEntries(root).sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id))
-    .slice(offset, offset + limit).map(({id, source, at, calls, finished}) =>
-      ({id, alias: aliasFor(id), source, at, calls, finished}));
+function packetPage(root, {limit = 10, offset = 0} = {}) {
+  const sorted = allEntries(root).sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
+  const items = sorted.slice(offset, offset + limit).map(({id, source, at, calls, finished}) =>
+    ({id, alias: aliasFor(id), source, at, calls, finished}));
+  return {items, matched: sorted.length};
+}
+function packetSummaries(root, options) {
+  return packetPage(root, options).items;
 }
 function finish(root, id) {
   const entry = lookup(root, id);
@@ -241,4 +245,4 @@ function priorOutcomes(root, source, entries, events) {
 
 module.exports = { SOURCES, SLOT, PACKET, store, read, directory, publish, issue, validateSource, validTime,
   cacheFile, cacheRead, cacheWrite, stamp,
-  allEntries, catalog, priorOutcomes, loadPacket, packetFile, packetById, packetSummaries, finish, isFinished };
+  lookup, allEntries, catalog, priorOutcomes, loadPacket, packetFile, packetById, packetPage, packetSummaries, finish, isFinished };

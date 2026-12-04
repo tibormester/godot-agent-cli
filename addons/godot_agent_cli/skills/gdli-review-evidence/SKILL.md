@@ -5,6 +5,8 @@ description: Investigate GDLI usage patterns, prepare a frozen evidence packet a
 
 # Investigate GDLI usage
 
+Set `GDLI_TRACE_REVIEW=1` in the shell for GDLI commands and child processes during this review, including isolated experiments.
+
 Work from the observed project's root. A scheduled runner can call `gdli traces due --json` to decide when to invoke this skill. On an explicit review request, or when due, run `gdli traces prepare`. Stop if there is no new evidence. Keep the returned packet ID for every subsequent read and write. Resume the same packet after an interruption.
 
 Start with `gdli traces report --packet E-ID`. Inspect a recurring pattern with `--focus PATTERN-ID` and expand only representative bursts with `--expand B-ID,B-ID`. Omit the expansion flags on the next read to collapse again. Use `--json` for a script. Record distinct affected chats, eligible calls and a counterexample where available. A successful repeated input may be an intended game mechanic. A smoke test can deliberately expect a failed command. A burst boundary reflects timing.

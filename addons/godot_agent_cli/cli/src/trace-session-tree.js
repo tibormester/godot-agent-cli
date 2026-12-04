@@ -46,7 +46,7 @@ async function scanTree(file, wanted, decode) {
       if (ancestor !== call) result = undefined;
     }
     const tool = {...note('tool', result?.node || call), text: result ? (result.failed ? 'Shell execution failed' : 'Shell returned a result') : 'Shell started'};
-    const match = {id, tool};
+    const match = {id, tool, archive:{file, kind:'jsonl'}};
     const ownTurn = !call.foreign && call.calls.every(callId => wanted.has(callId));
     // Sibling branches and parallel unrelated tools cannot supply commentary.
     let adjacent = ownTurn;

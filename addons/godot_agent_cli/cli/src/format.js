@@ -1,3 +1,5 @@
+const META_VERBS = new Set(['launch', 'status', 'kill', 'check', 'install', 'help', 'verbs']);
+
 function printOk(data, json, env, showData) {
   const diff = env && env.diff;
   const marked = env && env.marked;
@@ -107,6 +109,7 @@ Set up the addon in your Godot project:
 
 Other:
   gdli check                                                 compile-check every .gd -> 'ok' or errors
+  gdli traces dashboard                                      browse playtests and evidence in a browser
   gdli traces help                                           record local calls and review evidence
 
 Client-meta verbs (work offline):
@@ -117,4 +120,4 @@ screenshot, ...) and 'gdli help <verb>' details one. --godot/--scene apply to 'g
 
 ${UNIVERSAL_FLAGS}`;
 
-module.exports = { printOk, printErr, printLine, renderRegistry, renderVerbHelp, STATIC_USAGE, UNIVERSAL_FLAGS };
+module.exports = { META_VERBS, printOk, printErr, printLine, renderRegistry, renderVerbHelp, STATIC_USAGE, UNIVERSAL_FLAGS };

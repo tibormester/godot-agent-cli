@@ -11,7 +11,7 @@ function effort(option) {
   const settings = option?.settings, body = option?.body;
   const value = body?.reasoning_effort ?? body?.reasoning?.effort ?? body?.output_config?.effort ??
     settings?.reasoningEffort ?? settings?.thinkingLevel ?? settings?.thinkingConfig?.thinkingLevel;
-  if (typeof value === 'string' && /^(none|off|minimal|low|medium|high|xhigh|max|auto)$/i.test(value)) return value.toLowerCase();
+  if (typeof value === 'string' && /^[a-z][a-z0-9 _-]{0,39}$/i.test(value)) return value;
   if (settings?.enableThinking === false || settings?.thinking?.type === 'disabled' || body?.thinking?.type === 'disabled') return 'off';
 }
 
@@ -63,7 +63,7 @@ export default Plugin.define({
         const turn = turns.get(call.messageID);
         if (turn?.session === call.sessionID) {
           invocation.env.GDLI_OPENCODE_MODEL = turn.model;
-          invocation.env.GDLI_OPENCODE_REASONING = turn.reasoning;
+          if (turn.reasoning) invocation.env.GDLI_OPENCODE_REASONING = turn.reasoning;
           invocation.env.GDLI_OPENCODE_VARIANT = turn.variant;
         }
       }

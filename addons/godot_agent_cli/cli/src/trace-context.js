@@ -239,7 +239,7 @@ async function scan(file, thread, wanted) {
       }
     }
   } finally { records.close(); stream.destroy(); }
-  return {matches, scopes: timeline.scopes};
+  return {matches, scopes: timeline.scopes, archive:{file, kind:'jsonl'}};
 }
 
 function context(ids, scanResult, reason, unattributed, harness) {
@@ -257,7 +257,12 @@ function context(ids, scanResult, reason, unattributed, harness) {
         return true;
       });
     } else timeline = timelineRows(ids, scanResult?.scopes);
-    return Object.defineProperty(value, 'timeline', {value: timeline});
+    const archives = new Map();
+    for (const match of found) {
+      const archive = match.archive || scanResult?.archive;
+      if (archive) archives.set(archive.file, archive);
+    }
+    return Object.defineProperties(value, {timeline:{value:timeline}, archives:{value:[...archives.values()]}});
   }
   if (!found.length) return withTimeline({status: 'unavailable', matched: 0, calls: ids.length,
     summary: harness === 'human' ? 'No agent transcript' : 'No linked ' + label + ' context',

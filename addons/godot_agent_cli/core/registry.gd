@@ -57,14 +57,19 @@ func list_meta() -> Array:
 		if not module_enabled(e["module"]):  # disabled modules vanish from the surface
 			continue
 		var m: Dictionary = e["meta"]
-		out.append({
+		var description := {
 			"module": e["module"],
 			"name": name,
+			"origin": e["origin"],
 			"target": m.get("target", "auto"),
 			"help": m.get("help", ""),
 			"args": m.get("args", []),
 			"async": m.get("async", false),
 			"enabled": module_enabled(e["module"]),
-		})
+		}
+		var hues: Variant = m.get("dashboard_hues")
+		if hues is Array:
+			description["dashboard_hues"] = hues
+		out.append(description)
 	out.sort_custom(func(x, y): return x["name"] < y["name"])
 	return out

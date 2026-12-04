@@ -146,6 +146,7 @@ function start(root, verb, args) {
       id, at, durationMs: 0, cliVersion: require('../../package.json').version,
       harness, gdliSession, threadId, toolCallId,
       source: SOURCES.has(process.env.GDLI_TRACE_SOURCE) ? process.env.GDLI_TRACE_SOURCE : 'development',
+      ...(process.env.GDLI_TRACE_REVIEW === '1' && {reviewActivity:true}),
       verb, target: 'auto', outcome: 'unknown', stage: 'start', code: null,
     };
     if (settings.captureParameters && args) event.command = displayCommand(args);
@@ -189,4 +190,4 @@ function readEvents(root, options) {
   return readReportEvents(root, options).map(row => ({...row}));
 }
 
-module.exports = { readEvents, readReportEvents, setEnabled, status, start, setIntent, finish, displayCommand };
+module.exports = { cutoffDay, readEvents, readReportEvents, setEnabled, status, start, setIntent, finish, displayCommand };

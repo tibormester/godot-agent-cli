@@ -102,6 +102,10 @@ Saved expressions live in the project’s `.gdli/handles/`. Use `gdli eval --lis
 
 With the editor or game open, `gdli verbs` lists the enabled commands, including project plugins. Run `gdli help <verb>` for its arguments and supported flags. Add `--json` to get machine-readable output.
 
+Run `gdli traces dashboard` and open **Documentation** to read the bundled guides and browse commands by module. Expand a command to see its arguments and edit or run its example. The bottom chevron opens a persistent shell in the project directory. Use Enter to send a command. GDLI commands in the shell use the dashboard’s named GDLI session.
+
+Built-in help ships with GDLI. The reference uses headless Godot to read project modules and can also use the registry of a running game or editor. Use **Reload command reference** after changing a module. To run gameplay commands, start an instance from the terminal with `gdli launch --headless` or `gdli launch --editor`.
+
 | Task | Commands to explore |
 | --- | --- |
 | Work with scenes and nodes | `scene tree`, `scene load`, `scene save`, `node get`, `node set`, `node add`, `node call` |
@@ -121,9 +125,9 @@ GDLI records command metadata locally by default. With a scene open in the edito
 
 ```sh
 gdli inspect --editor --depth 1
-gdli traces report
+gdli traces dashboard
 ```
 
-The report groups related calls into bursts. Copy a burst name into `gdli traces show BURST` to see its commands and outcomes. To review a playtest later, run `gdli traces prepare` to freeze the evidence, then `gdli traces view --packet PACKET` with the printed packet name. Open the HTML file at the path it prints. Use `gdli traces packets` to find earlier packets.
+Open the printed URL and select a burst to page through its calls. Use **Reviews** to browse prepared packets, findings, and their cited evidence. Run `gdli traces prepare` in a second terminal to freeze a playtest. To export a packet as standalone HTML, use `gdli traces view --packet PACKET` with its printed name.
 
 Argument values are opt-in. For harness setup, transcript excerpts, privacy settings and the evaluator workflow, see the [tracing and evidence guide](docs/TRACING.md).

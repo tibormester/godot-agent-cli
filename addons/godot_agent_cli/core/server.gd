@@ -48,7 +48,7 @@ var _transient_editor := false
 
 func _ready() -> void:
 	# Both debug and release export templates include the game autoload.
-	if OS.has_feature("template"):
+	if OS.has_feature("template") or OS.get_environment("GDLI_DESCRIBE_VERBS") == "1":
 		set_process(false)
 		return
 	var requested := OS.get_environment("GDLI_SESSION")
@@ -63,16 +63,7 @@ func _ready() -> void:
 	if self_drive:
 		# Keep polling the game bridge while the scene tree is paused.
 		process_mode = Node.PROCESS_MODE_ALWAYS
-	# Built-ins + discovered plugins ALL register; the denylist config gates dispatch/list, so a
-	# disabled module can be toggled back on live without a restart.
-	registry.registration_origin = "builtin"
-	for name in MODULES:
-		var mod: RefCounted = load(MODULES[name]).new()
-		mod.register_into(self)
-		_modules.append(mod)
-	registry.registration_origin = "project"
-	_discover_plugins()
-	registry.registration_origin = ""
+	register_commands()
 	reload_config()
 
 	_server = TCPServer.new()
@@ -87,6 +78,18 @@ func _ready() -> void:
 		var private_session := RegEx.create_from_string("^auto-[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\\z")
 		_transient_editor = not _launch_id.is_empty() and private_session.search(_session) != null
 	print("GodotAgentCli: listening on %d (%s)" % [_bound_port, "editor" if is_editor() else "game"])
+
+func register_commands(include_project: bool = true) -> void:
+	# The reference generator uses the same registration without starting a listener.
+	registry.registration_origin = "builtin"
+	for path in MODULES.values():
+		var mod: RefCounted = load(path).new()
+		mod.register_into(self)
+		_modules.append(mod)
+	if include_project:
+		registry.registration_origin = "project"
+		_discover_plugins()
+	registry.registration_origin = ""
 
 func _exit_tree() -> void:
 	if _server == null:

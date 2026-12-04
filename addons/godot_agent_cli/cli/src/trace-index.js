@@ -11,7 +11,7 @@ const EVENT = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$/;
 const SOURCES = new Set(['development', 'test', 'experiment', 'review']);
 const INDEX = 'summary-v1.json';
 const fields = ['id', 'at', 'durationMs', 'harness', 'gdliSession', 'playtestBoundary', 'threadId',
-  'toolCallId', 'metadataRef', 'source', 'verb', 'verbOrigin', 'cliVersion', 'target', 'outcome', 'stage', 'code', 'evalMode', 'intent'];
+  'toolCallId', 'metadataRef', 'source', 'reviewActivity', 'verb', 'verbOrigin', 'cliVersion', 'target', 'outcome', 'stage', 'code', 'evalMode', 'intent'];
 const metric = (metrics, key) => { if (metrics) metrics[key] = (metrics[key] || 0) + 1; };
 
 function note(root, operation, error, file) {
@@ -111,9 +111,44 @@ function readBucket(root, dir, source, names, metrics, reindex) {
   return items;
 }
 
-function readIndexedEvents(root, cutoff, {source = 'all', thread, metrics, reindex = false} = {}) {
-  if (source !== 'all' && !SOURCES.has(source)) throw new Error('Unknown trace source: ' + source);
+function visitBuckets(root, cutoff, source, visit) {
   const base = path.join(root, '.gdli', 'traces', 'events');
+  for (const day of entries(root, base)) {
+    if (!day.isDirectory() || !DAY.test(day.name) || day.name < cutoff) continue;
+    const d = path.join(base, day.name);
+    const children = entries(root, d);
+    const legacy = children.filter(e => e.isFile() && EVENT.test(e.name)).map(e => e.name);
+    if (legacy.length) visit(d, d, undefined, legacy);
+    for (const s of children) {
+      if (!s.isDirectory() || !SOURCES.has(s.name) || (source !== 'all' && s.name !== source)) continue;
+      const parent = path.join(d, s.name);
+      for (const h of entries(root, parent)) {
+        if (h.isDirectory() && HOUR.test(h.name)) visit(d, path.join(parent, h.name), s.name);
+      }
+    }
+  }
+}
+
+// The recorder publishes by rename. Hour-directory stamps therefore track ordinary
+// additions, completions and removals without statting every current event.
+function sourceRevision(root, cutoff, source) {
+  const stamps = [cutoff];
+  const days = new Set();
+  function mark(file) {
+    try { stamps.push([file, revision(file)]); }
+    catch (error) { note(root, 'read-events', error, file); stamps.push([file, error.code]); }
+  }
+  visitBuckets(root, cutoff, source, (day, dir, bucketSource, legacy) => {
+    days.add(day);
+    if (bucketSource) mark(dir);
+    else for (const name of legacy) mark(path.join(dir, name));
+  });
+  for (const day of days) mark(path.join(day, 'metadata'));
+  return JSON.stringify(stamps.sort());
+}
+
+function readIndexedEvents(root, cutoff, {source = 'all', thread, metrics, reindex = false, retainCommands = true} = {}) {
+  if (source !== 'all' && !SOURCES.has(source)) throw new Error('Unknown trace source: ' + source);
   const rows = [];
   const metadata = new Map();
   function collect(day, dir, bucketSource, names) {
@@ -136,26 +171,13 @@ function readIndexedEvents(root, cutoff, {source = 'all', thread, metrics, reind
       }
       if (item.command) Object.defineProperty(row, 'command', {enumerable: true, configurable: true, get() {
         const command = readRaw(root, dir, item.name, bucketSource, metrics)?.command;
-        Object.defineProperty(row, 'command', {value: command, enumerable: true});
+        if (retainCommands) Object.defineProperty(row, 'command', {value: command, enumerable: true});
         return command;
       }});
       rows.push(row);
     }
   }
-  for (const day of entries(root, base)) {
-    if (!day.isDirectory() || !DAY.test(day.name) || day.name < cutoff) continue;
-    const d = path.join(base, day.name);
-    const children = entries(root, d);
-    const legacy = children.filter(e => e.isFile() && EVENT.test(e.name)).map(e => e.name);
-    if (legacy.length) collect(d, d, undefined, legacy);
-    for (const s of children) {
-      if (!s.isDirectory() || !SOURCES.has(s.name) || (source !== 'all' && s.name !== source)) continue;
-      const parent = path.join(d, s.name);
-      for (const h of entries(root, parent)) {
-        if (h.isDirectory() && HOUR.test(h.name)) collect(d, path.join(parent, h.name), s.name);
-      }
-    }
-  }
+  visitBuckets(root, cutoff, source, collect);
   if (metrics) metrics.metadataRows = rows.length;
   return rows.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
 }
@@ -189,4 +211,4 @@ function removeEmpty(dir) {
   catch (error) { if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error; }
 }
 
-module.exports = {readIndexedEvents, pruneDay, DAY, EVENT, HOUR, SOURCES};
+module.exports = {sourceRevision, readIndexedEvents, pruneDay, DAY, EVENT, HOUR, SOURCES};

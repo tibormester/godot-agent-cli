@@ -7,6 +7,21 @@ Metadata recording starts with your first gameplay command in a Godot project. Y
 ```sh
 gdli traces status
 gdli inspect --editor --ui
+gdli traces dashboard
+```
+
+Open the printed loopback URL in your browser. The server runs in that terminal until you press Ctrl+C. Each checkout has a stable default port for bookmarks. Use `--port 0` to choose a free port, or `--port N` to choose a specific one. The dashboard also works with Godot closed.
+
+- **Overview** shows recent activity and recording health. Select **Failed calls** to find the affected bursts.
+- **Bursts** starts with the last 24 hours. Choose a date from the calendar and enter the UTC hour and minute, or type a timestamp such as `Dec 04, 14:30`. Add a year for an older date. Loaded rows respond immediately, and after two seconds the dashboard retrieves matching bursts. **Include review activity** shows calls made during a GDLI review.
+- Open a burst to see outcome and command totals, page its calls, or step chronologically through bursts. **Show transcript** loads matching excerpts and offers a raw transcript download when the archived session is available. Raw downloads include the contents of the Codex, Claude Code or Pi transcript file, or the selected session's OpenCode database records.
+- Use **Advanced filters** in a burst to set inclusive duration bounds in milliseconds or select the Game and Editor target tags. Open **Core commands** or a project add-on to select multiple commands. Toggling a parent such as `cns factory` changes every command underneath it. You can then toggle individual commands without changing the parent. The options combine with the outcome filter and apply after a short pause. Calls with an unknown duration are omitted when either duration bound is set.
+- **Reviews** lists prepared packets and findings. Follow a finding's citations back to the burst in its frozen packet. Prepare packets and record findings with the commands below.
+- **Documentation** includes the bundled guides and the command reference. The bottom chevron opens a project shell, where GDLI commands use the dashboard’s own session.
+
+You can also read a summary in the terminal or export a standalone HTML file.
+
+```sh
 gdli traces report
 gdli traces view
 ```
@@ -27,7 +42,7 @@ gdli traces report --expand B-id,B-other --collapse B-other
 gdli traces report --exclude B-id
 ```
 
-A burst groups calls from the same recorded shell invocation, then nearby activity in the same chat. A single test script can form one burst. Without a chat ID, new recordings group nearby calls in the same GDLI playtest across CLI processes. A successful new launch, a successful kill or a 15-minute idle gap separates playtests. Set `GDLI_SESSION` to a distinct name in each terminal for simultaneous playtests. The default report shows development traffic. Set `GDLI_TRACE_SOURCE=test` on the test runner so its children inherit the label. Use `experiment` for reproductions and `review` for maintenance runs.
+A burst groups calls from the same recorded shell invocation, then nearby activity in the same chat. A single test script can form one burst. Without a chat ID, new recordings group nearby calls in the same GDLI playtest across CLI processes. A successful new launch, a successful kill or a 15-minute idle gap separates playtests. Set `GDLI_SESSION` to a distinct name in each terminal for simultaneous playtests. The CLI report defaults to development traffic. Set `GDLI_TRACE_SOURCE=test` on the test runner so its children inherit the label, or use `experiment` for reproductions. Run review agents and their child processes with `GDLI_TRACE_REVIEW=1` so review calls stay out of routine review intake and the default dashboard view. The dashboard also recognizes the older `review` label.
 
 ## Harness support
 
@@ -81,7 +96,15 @@ For headless runs, `gdli traces next --json` returns a single skill prompt when 
 
 ```powershell
 $job = (gdli traces next --json | ConvertFrom-Json).data
-if ($job.ready) { codex exec $job.prompt }
+if ($job.ready) {
+  $previousReviewFlag = $env:GDLI_TRACE_REVIEW
+  try {
+    $env:GDLI_TRACE_REVIEW = '1'
+    codex exec $job.prompt
+  } finally {
+    $env:GDLI_TRACE_REVIEW = $previousReviewFlag
+  }
+}
 ```
 
 ## Storage and scope

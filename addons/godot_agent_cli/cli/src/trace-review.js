@@ -1,7 +1,7 @@
 // Review packets preserve the event metadata used for a finding after live logs rotate.
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { buildReport } = require('./trace-report');
+const { buildReport, short } = require('./trace-report');
 const { resolveAlias } = require('./trace-alias');
 const { SOURCES, SLOT, PACKET, store, directory, read, publish, issue, validateSource, validTime,
   cacheFile, cacheRead, cacheWrite, stamp,
@@ -20,7 +20,8 @@ function evidence(root, events, options = {}) {
   const archive = catalog(root, source);
   const pending = archive.entries.find(p => !p.finished) || null;
   // A process interrupted during collection may later publish a completed event.
-  const selected = events.filter(e => e?.source === source);
+  const selected = events.filter(e => e?.source === source &&
+    (options.importing || source !== 'development' || !e.reviewActivity));
   const previous = priorOutcomes(root, source, archive.entries, selected);
   const dayAgo = Date.now() - 86400000;
   const fresh = selected.filter(e => previous.get(e.id) !== e.outcome &&
@@ -137,7 +138,7 @@ function finding(root, id) {
 
 // The listing and scheduler need citation IDs and disposition, not the notes or
 // transcript excerpts. Recheck each revision's stat so in-place edits are seen.
-function findingHeaders(root, {source, packetId, offset = 0, limit} = {}) {
+function findingHeaders(root, {source, packetId} = {}) {
   const file = cacheFile(root, 'findings', 'catalog');
   const before = cacheRead(file), current = {};
   const folder = store(root, 'findings');
@@ -153,12 +154,13 @@ function findingHeaders(root, {source, packetId, offset = 0, limit} = {}) {
       const slots = files.filter(name => SLOT.test(name));
       const version = slots.map(slot => slot + '/' + stamp(path.join(dir, slot))).join('|');
       let head = before[id];
-      if (head?.stamp !== version || (!head.invalid && (!validTime(head.at) || !Array.isArray(head.packetIds)))) {
+      if (head?.stamp !== version || (!head.invalid && (!validTime(head.at) || !Array.isArray(head.packetIds) || typeof head.claim !== 'string'))) {
         dirty = true;
         try {
           const f = readFinding(root, id, slots);
           const last = f.revisions.filter(r => r.kind !== 'verification').at(-1);
           head = {stamp: version, at: f.revisions.at(-1)?.at || f.at, source: f.source,
+            claim: short(f.claim.replace(/\s+/g, ' '), 170), latestKind: f.revisions.at(-1)?.kind,
             packetIds: [...new Set([f.packetId, ...f.revisions.map(r => r.packetId).filter(Boolean)])],
             kind: last?.kind, verdict: last?.verdict, incomplete: Boolean(f.warnings?.length)};
         } catch (error) {
@@ -180,12 +182,16 @@ function findingHeaders(root, {source, packetId, offset = 0, limit} = {}) {
     } catch (error) { dirty = true; issue(root, 'read-finding', error, dir); }
   }
   if (dirty) cacheWrite(file, current);
-  return selected.sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id))
-    .slice(offset, limit === undefined ? undefined : offset + limit);
+  return selected.sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
+}
+function findingPage(root, {source, packetId, offset = 0, limit} = {}) {
+  const headers = findingHeaders(root, {source, packetId});
+  const items = headers.slice(offset, limit === undefined ? undefined : offset + limit);
+  return {items, matched: headers.length};
 }
 function findings(root, options) {
   const results = [];
-  for (const head of findingHeaders(root, options)) {
+  for (const head of findingPage(root, options).items) {
     try {
       const f = finding(root, head.id);
       f.source = head.source;
@@ -216,7 +222,8 @@ function nextJob(root, events, options = {}) {
   if (!skill) return { ready: false, due };
   const skillFile = path.resolve(__dirname, '..', '..', 'skills', skill, 'SKILL.md');
   let prompt = 'Work in the current Godot project. Follow the skill in ' + JSON.stringify(skillFile) +
-    ' for ' + subject + '. Use node ' + JSON.stringify(require.resolve('../bin/gdli.js')) + ' for gdli commands.';
+    ' for ' + subject + '. Set GDLI_TRACE_REVIEW=1 for GDLI commands and their child processes in this review. Use node ' +
+    JSON.stringify(require.resolve('../bin/gdli.js')) + ' for gdli commands.';
   if (skill === 'gdli-review-evidence') {
     prompt += ' Prepare with --source ' + due.source + (options.feature ? ' and feature label ' + JSON.stringify(options.feature) : '') + '.';
   }
@@ -251,4 +258,4 @@ function record(root, input, transcriptContext) {
   if (!publish(store(root, 'findings', current.id, slot), value)) throw new Error('Finding changed concurrently. Read it and retry.');
   return { id: current.id, revision, kind: value.kind };
 }
-module.exports = { SOURCES, packetById, packetList, packetSummaries, isFinished, finish, evidence, prepare, nextJob, finding, findings, record };
+module.exports = { SOURCES, packetById, packetList, packetSummaries, isFinished, finish, evidence, prepare, nextJob, finding, findingPage, findings, record };

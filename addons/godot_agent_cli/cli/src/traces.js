@@ -17,6 +17,7 @@ const HELP = `gdli traces · project-local observability
   status [--clear-errors]         Test recording and acknowledge saved recording errors.
   report                          Read a compact summary. --json uses the same view.
   show B-id[,B-id] [--packet E-id]    Recall only these bursts, expanded.
+  dashboard [--port N]            Browse bursts, packets and findings on a local web server.
   view [--out FILE.html]          Write an expandable, standalone human report.
     --only B-id                   Export one burst, including its selected page of calls.
     --expand B-id,B-id            Include individual calls for selected bursts.
@@ -47,16 +48,17 @@ Every command accepts --json. Plain reports are regenerated for each selection.`
 const detail = ['outcome', 'rows', 'offset', 'context', 'full-commands', 'profile', 'reindex'];
 const projections = ['expand', 'collapse', 'exclude', 'focus', 'thread', 'source', 'limit', 'packet', 'trends', ...detail];
 const flags = {
-  help: [], enable: [], disable: [], parameters: [], status: ['clear-errors'],
+  help: [], enable: [], disable: [], parameters: [], status: ['clear-errors'], dashboard: ['port'],
   report: projections, show: ['packet', 'source', ...detail], view: [...projections, 'out', 'only'],
   due: ['min-bursts', 'min-threads', 'feature', 'source'], next: ['min-bursts', 'min-threads', 'feature', 'source'],
   prepare: ['feature', 'source', 'from'],
   packets: ['limit', 'offset'], finish: [], record: ['file', 'context'], findings: ['limit', 'offset'], correct: ['note'], health: ['base']
 };
+const booleanFlags = new Set(['trends', 'context', 'full-commands', 'clear-errors', 'profile', 'reindex']);
 function optionsFor(command, args) {
   if (!Object.hasOwn(flags, command)) throw new Error('Unknown traces command: ' + command + '. Run gdli traces help.');
   const options = { json: { type: 'boolean' } };
-  for (const name of flags[command]) options[name] = { type: ['trends', 'context', 'full-commands', 'clear-errors', 'profile', 'reindex'].includes(name) ? 'boolean' : 'string' };
+  for (const name of flags[command]) options[name] = { type: booleanFlags.has(name) ? 'boolean' : 'string' };
   const { values, positionals } = parseArgs({ args, options, allowPositionals: true });
   const positionalCount = ['finish', 'correct', 'show', 'parameters'].includes(command) ? 1 : 0;
   if (positionals.length !== positionalCount && !(command === 'findings' && positionals.length === 1)) {
@@ -118,6 +120,15 @@ async function run(root, args) {
   const { values: v, id } = optionsFor(command, args);
   const print = (line, data) => printLine(line, v.json, data);
   if (command === 'help') print(HELP, { usage: HELP });
+  else if (command === 'dashboard') {
+    const {url, server, close} = await require('./trace-dashboard').startDashboard(root, {port:numberOption(v.port, 'port', 0)});
+    const stop = () => void close().catch(error => { console.error(error.message); process.exitCode = 1; });
+    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, stop);
+    server.once('close', () => {
+      for (const signal of ['SIGINT', 'SIGTERM']) process.off(signal, stop);
+    });
+    print('GDLI trace dashboard · ' + url + '\nPress Ctrl+C to stop.', {url});
+  }
   else if (['enable', 'disable', 'status', 'parameters'].includes(command)) {
     if (command === 'parameters') {
       if (!['on', 'off'].includes(id)) throw new Error('Use gdli traces parameters on or off');
@@ -259,4 +270,4 @@ async function run(root, args) {
   }
   return 0;
 }
-module.exports = { run };
+module.exports = { run, HELP, flags, booleanFlags };

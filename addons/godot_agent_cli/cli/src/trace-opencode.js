@@ -19,7 +19,8 @@ function capture(env, session) {
   if (typeof env.GDLI_OPENCODE_MODEL === 'string' && metadataValue.test(env.GDLI_OPENCODE_MODEL)) {
     result.model = env.GDLI_OPENCODE_MODEL;
     if (typeof env.GDLI_OPENCODE_VARIANT === 'string' && metadataValue.test(env.GDLI_OPENCODE_VARIANT)) result.variant = env.GDLI_OPENCODE_VARIANT;
-    if (/^(none|off|minimal|low|medium|high|xhigh|max|auto)$/.test(env.GDLI_OPENCODE_REASONING || '')) result.reasoning = env.GDLI_OPENCODE_REASONING;
+    const reasoning = env.GDLI_OPENCODE_REASONING;
+    if (typeof reasoning === 'string' && /^[a-z][a-z0-9 _-]{0,39}$/i.test(reasoning)) result.reasoning = reasoning;
     return result;
   }
   // A missed Step.Started (e.g. after a plugin reload) can still resolve its
@@ -112,7 +113,22 @@ function note(kind, value, seq, ordinal) {
 }
 
 async function readSession(session, wanted, {env = process.env} = {}) {
-  return readOnly(database(env), db => scan(db, session, wanted)) || {matches:new Map(), timeline:[]};
+  const file = database(env);
+  const result = readOnly(file, db => scan(db, session, wanted));
+  return result ? {...result, archive:{file, kind:'opencode', session}} : {matches:new Map(), timeline:[]};
 }
 
-module.exports = {capture, readSession};
+function exportSession(file, session) {
+  return readOnly(file, db => {
+    const bytes = db.prepare(`SELECT
+      (SELECT total(length(CAST(data AS BLOB)) + 512) FROM session_message WHERE session_id=?) +
+      (SELECT total(length(CAST(data AS BLOB)) + 512) FROM session_part WHERE session_id=?) AS total`).get(session, session).total;
+    if (bytes > 16 * 1024 * 1024) return {tooLarge:true};
+    const messages = db.prepare('SELECT * FROM session_message WHERE session_id=? ORDER BY seq').all(session);
+    if (!messages.length) return;
+    const parts = db.prepare('SELECT * FROM session_part WHERE session_id=? ORDER BY message_id, ordinal').all(session);
+    return {data:JSON.stringify({session, messages, parts}, null, 2)};
+  });
+}
+
+module.exports = {capture, readSession, exportSession};

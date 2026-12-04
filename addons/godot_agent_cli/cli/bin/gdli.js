@@ -14,7 +14,7 @@ const traceStore = require('../src/trace-store');
 const { capturesParameters } = require('../src/trace-privacy');
 const diagnostics = require('../src/trace-diagnostics');
 
-const META_VERBS = new Set(['launch', 'status', 'kill', 'check', 'install', 'help', 'verbs']);
+const { META_VERBS } = fmt;
 
 if (process.argv[2]?.startsWith('--gdli-trace-call=')) {
   require('../src/trace-shell-binding').consume(process.argv, process.env);

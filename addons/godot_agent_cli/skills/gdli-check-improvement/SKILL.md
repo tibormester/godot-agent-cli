@@ -5,6 +5,8 @@ description: Independently check a proposed GDLI improvement for evidence, behav
 
 # Check the candidate
 
+Set `GDLI_TRACE_REVIEW=1` in the shell for GDLI commands and child processes during this review, including isolated experiments.
+
 Use a fresh reviewer when the runner supports separate agents. Start from the finding ID, the observed project, the baseline revision and the candidate checkout. Read `gdli traces findings F-ID` at the observed project. Independently inspect the cited bursts and reproduce the smallest relevant baseline/candidate comparison. Check recent human corrections before reaching a verdict.
 
 Apply the [maintainer standards](references/standards.md) from the trusted baseline. In the candidate, measure `gdli traces health --base <base-sha>`. If the candidate changes the checker, invoke the CLI from the trusted checkout with the candidate as its working directory. The health result compares the baseline to the current checkout, including untracked files in scope. Review the actual diff too, including project code outside the measured scope. Unavailable data leaves the conclusion open.

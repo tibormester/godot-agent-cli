@@ -5,6 +5,8 @@ description: Reconcile GDLI trace findings with prior experiments and human corr
 
 # Reconcile a GDLI improvement
 
+Set `GDLI_TRACE_REVIEW=1` in the shell for GDLI commands and child processes during this review.
+
 Read `gdli traces findings` for a compact index in the observed project. Open the relevant history with `gdli traces findings F-ID`. Follow its packet and burst references only when the interpretation is unclear. Check for a human correction, an already delivered fix, a duplicate finding, or tests expecting the reported failure.
 
 Append a decision through `gdli traces record --file <file>`. Keep the original claim and experimental evidence inspectable. A human or reviewer can use the same interface to append a correction:

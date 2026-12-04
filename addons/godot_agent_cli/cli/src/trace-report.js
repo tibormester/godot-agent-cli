@@ -122,6 +122,7 @@ function makeBurst(events, id) {
     burst.labeledCalls = intents.length;
   }
   Object.defineProperty(burst, 'eventIds', {value: events.map(e => e.id)});
+  Object.defineProperty(burst, 'verbOrigins', {value: new Map(events.filter(e => e.verbOrigin).map(e => [e.verb, e.verbOrigin]))});
   Object.defineProperty(burst, 'toJSON', {value() {
     const output = {...this};
     if (this.context) {
@@ -278,6 +279,22 @@ function findPatterns(bursts) {
   });
 }
 
+function prepareBursts(events, options) {
+  const source = options.source || 'all';
+  const seen = new Set();
+  const filtered = [];
+  for (const e of events) {
+    if (!e || !e.id || !Number.isFinite(start(e)) || !Number.isFinite(e.durationMs) || e.durationMs < 0 || seen.has(e.id)) continue;
+    if ((source !== 'all' && e.source !== source) || (options.thread && e.threadId !== options.thread)) continue;
+    if (options.gdliSession && (e.gdliSession !== options.gdliSession || e.harness !== options.harness || e.threadId)) continue;
+    seen.add(e.id);
+    filtered.push(displayEvent(e));
+  }
+  filtered.sort(chronological);
+  const bursts = options.groups ? frozenBursts(filtered, options.groups) : groupBursts(filtered);
+  return {events: filtered, bursts};
+}
+
 function buildReport(events, options = {}) {
   const source = options.source || 'development';
   if (![...SOURCES, 'all'].includes(source)) throw new Error('Unknown trace source: ' + source);
@@ -290,17 +307,7 @@ function buildReport(events, options = {}) {
   if (options.outcome !== undefined && !['ok', 'error', 'unknown'].includes(options.outcome)) {
     throw new Error('Unknown event outcome: ' + options.outcome);
   }
-  const seen = new Set();
-  const filtered = [];
-  for (const e of events) {
-    if (!e || !e.id || !Number.isFinite(start(e)) || !Number.isFinite(e.durationMs) || e.durationMs < 0 || seen.has(e.id)) continue;
-    if ((source !== 'all' && e.source !== source) || (options.thread && e.threadId !== options.thread)) continue;
-    if (options.gdliSession && (e.gdliSession !== options.gdliSession || e.harness !== options.harness || e.threadId)) continue;
-    seen.add(e.id);
-    filtered.push(displayEvent(e));
-  }
-  filtered.sort(chronological);
-  const all = options.groups ? frozenBursts(filtered, options.groups) : groupBursts(filtered);
+  const {events: filtered, bursts: all} = prepareBursts(events, {...options, source});
   const patterns = findPatterns(all);
   const focusId = options.focus && resolveAlias(options.focus, patterns.map(p => p.id), 'pattern in this selection');
   const focus = focusId && patterns.find(p => p.id === focusId);
@@ -317,11 +324,7 @@ function buildReport(events, options = {}) {
   const bursts = available.filter(b => recent.has(b.id) || expand.has(b.id) || only.has(b.id));
   for (const b of bursts) {
     if (!expand.has(b.id) || exclude.has(b.id)) continue;
-    const eligible = eventRows(b, options.outcome);
-    b.events = eligible.slice(offset, offset + pageSize);
-    b.metadataRows = pageMetadata(b, b.events);
-    const next = offset + b.events.length;
-    b.eventPage = {offset, matched: eligible.length, nextOffset: next < eligible.length ? next : null};
+    Object.assign(b, burstPage(b, options.outcome, offset, pageSize));
   }
   const selected = only.size || focus || hide.size ? available.flatMap(b => b[rows]).sort(chronological) : filtered;
   const visiblePatterns = hide.size ? findPatterns(available) : patterns;
@@ -344,9 +347,18 @@ function buildReport(events, options = {}) {
   return report;
 }
 
-function eventRows(burst, outcome) {
+function eventRows(burst, outcome, matches) {
   const events = burst[rows] || burst.events || [];
-  return outcome ? events.filter(e => e.outcome === outcome) : events;
+  if (!outcome && !matches) return events;
+  return events.filter(e => (!outcome || e.outcome === outcome) && (!matches || matches(e)));
+}
+
+function burstPage(burst, outcome, offset, pageSize, matches) {
+  const eligible = eventRows(burst, outcome, matches);
+  const events = eligible.slice(offset, offset + pageSize);
+  const next = offset + events.length;
+  return {events, metadataRows: pageMetadata(burst, events),
+    eventPage: {offset, matched: eligible.length, nextOffset: next < eligible.length ? next : null}};
 }
 
 // Resolve the boundary against the entire shell call. Paging or filtering out its
@@ -525,4 +537,4 @@ function renderHtml(report, findings, options) {
   });
 }
 
-module.exports = { buildReport, renderText, renderHtml, reportBursts, duration, rowCommand, rowOutcome, hasDuration, short, burstPurpose, contextStatus, citationLabel, excerptLabel, historyRows, detailRows, headerLabel, settingsLabel, callCount, updateTime, updateLabel };
+module.exports = { prepareBursts, burstPage, buildReport, renderText, renderHtml, reportBursts, duration, rowCommand, rowOutcome, hasDuration, short, burstPurpose, contextStatus, citationLabel, excerptLabel, historyRows, detailRows, headerLabel, settingsLabel, callCount, updateTime, updateLabel };

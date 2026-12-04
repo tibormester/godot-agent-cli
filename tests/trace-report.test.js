@@ -145,7 +145,7 @@ test('burst metadata stays sparse and headings follow changes on full, filtered 
   assert.match(text, /Pi · m1 · low reasoning · 2 changes · 7 calls/);
   assert.match(text, /action-1[^\n]+\n  Pi · m2<tag> · high reasoning\n[^\n]+action-2/);
   assert.match(text, /Pi · model unknown · reasoning unknown\n[^\n]+action-4/);
-  assert.match(renderHtml(expanded), /<tr class="settings-row"><th colspan="5">Pi · m2&lt;tag&gt; · high reasoning/);
+  assert.match(renderHtml(expanded), /<tr class="settings-row"><th colspan="5"><span class="badge harness-pi">Pi<\/span> · m2&lt;tag&gt; · <span class="badge effort-high">high reasoning<\/span>/);
   const detail = JSON.parse(JSON.stringify(expanded)).bursts[0];
   assert.deepEqual(detail.metadataRows.map(m => m.eventId), ['event2', 'event4', 'event5', 'event6']);
   assert.doesNotMatch(JSON.stringify(detail.events), /agentMetadata|reasoning|m2<tag>/);
@@ -156,7 +156,19 @@ test('burst metadata stays sparse and headings follow changes on full, filtered 
     assert.doesNotMatch(renderHtml(page), /action-2/);
   }
   assert.equal(show({offset:2, rows:1}).bursts[0].metadataRows[0].continued, undefined);
-  assert.match(renderHtml(buildReport(events, {offset:3, rows:1})), /high reasoning \(continued\)/);
+  assert.match(renderHtml(buildReport(events, {offset:3, rows:1})), /high reasoning<\/span> \(continued\)/);
+});
+
+test('HTML colors explicit effort labels across harnesses and keeps unfamiliar settings neutral', () => {
+  for (const [harness, label, reasoning, tone] of [
+    ['claude', 'Claude Code', 'max', 'peak'], ['codex', 'Codex', 'xhigh', 'peak'],
+    ['pi', 'Pi', 'minimal', 'low'], ['opencode', 'OpenCode', 'THINKING_LEVEL_MEDIUM', 'medium'],
+    ['opencode', 'OpenCode', 'extra-high', 'peak'], ['pi', 'Pi', 'off', 'neutral'],
+    ['claude', 'Claude Code', 'adaptive', 'neutral'], ['codex', 'Codex', 'highlight', 'neutral'],
+  ]) {
+    const view = renderHtml(buildReport([call('one', 0, {harness, agentMetadata:{model:'ordinary-model', reasoning}})]));
+    assert.ok(view.includes(`<span class="badge harness-${harness}">${label}</span> · ordinary-model · <span class="badge effort-${tone}">${reasoning} reasoning</span>`));
+  }
 });
 
 test('frozen settings replay from change boundaries even when the boundary event has disappeared', () => {

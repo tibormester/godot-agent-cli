@@ -37,4 +37,4 @@ node addons/godot_agent_cli/cli/bin/gdli.js inspect --editor --depth 1
 
 ## Review a playtest
 
-After a gameplay command, run `gdli traces report` and copy a burst name into `gdli traces show BURST`. To save the evidence, run `gdli traces prepare`, copy its packet name into `gdli traces view --packet PACKET`, and open the HTML file it prints. Recording is on by default and argument values are opt-in. [Harness setup and tracing guide](cli/docs/TRACING.md)
+After a gameplay command, run `gdli traces dashboard` and open the local URL it prints. Select a burst to inspect its calls. To freeze evidence, run `gdli traces prepare` in a second terminal and open **Reviews** in the dashboard. Recording is on by default and argument values are opt-in. [Harness setup and tracing guide](cli/docs/TRACING.md)

@@ -11,6 +11,7 @@ test('OpenCode captures the exact turn and its settings without SQLite', () => {
   assert.deepEqual(capture(env, 'ses_1'), {toolCallId:'msg_a:call_1', model:'fixture/model', reasoning:'high', variant:'deep'});
   assert.deepEqual(capture(env, 'ses_other'), {});
   assert.deepEqual(capture({OPENCODE_SESSION_ID:'ses_1'}, 'ses_1'), {});
+  assert.equal(capture({...env, GDLI_OPENCODE_REASONING:'THINKING_LEVEL_HIGH'}, 'ses_1').reasoning, 'THINKING_LEVEL_HIGH');
   delete env.GDLI_OPENCODE_REASONING;
   assert.equal(capture(env, 'ses_1').reasoning, undefined);
 });
@@ -49,6 +50,9 @@ test('OpenCode reads public text by exact session, message and call, including c
   assert.deepEqual(capture(env,'ses_1'), {toolCallId:'msg_a:call_1', model:'acme/solver', variant:'lab'});
   const wanted = new Set(['msg_a:call_1','msg_b:call_1','msg_b:call_2','msg_c:call_1','msg_a:wrong']);
   const result = await readSession('ses_1',wanted,{env});
+  const rawExport = require('../addons/godot_agent_cli/cli/src/trace-opencode').exportSession(result.archive.file, 'ses_1');
+  assert.match(rawExport.data, /raw command/);
+  assert.doesNotMatch(rawExport.data, /ses_other|hidden/);
   assert.deepEqual([...result.matches.keys()], ['msg_a:call_1','msg_b:call_1','msg_b:call_2']);
   assert.equal(result.matches.get('msg_a:call_1').request.text, 'Run the test');
   assert.equal(result.matches.get('msg_a:call_1').commentary.text, 'Starting the test');
