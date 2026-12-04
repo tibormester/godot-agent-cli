@@ -8,7 +8,7 @@ const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const ROLLOUT = /^rollout-.+-([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\.jsonl$/i;
 const CALL = new Set(['function_call', 'custom_tool_call']);
 const OUTPUT = new Set(['function_call_output', 'custom_tool_call_output']);
-const PHASES = new Set(['commentary', 'final_answer', 'final']);
+const PHASES = new Set(['commentary', 'partial_answer', 'final_answer', 'final']);
 
 function shortened(text, max) {
   return text.length <= max ? text : text.slice(0, max - 1).trimEnd() + '…';
@@ -16,7 +16,7 @@ function shortened(text, max) {
 
 function publicText(content, user) {
   const parts = typeof content === 'string' ? [content] :
-    (Array.isArray(content) ? content : []).filter(c => ['input_text', 'output_text', 'text'].includes(c?.type)).map(c => c.text);
+    (Array.isArray(content) ? content : []).filter(c => ['input_text', 'output_text', 'text', 'Text'].includes(c?.type)).map(c => c.text);
   for (let text of parts) {
     if (typeof text !== 'string' || !text.trim()) continue;
     // IDE context and runtime instructions are sometimes serialized as user messages.
@@ -57,11 +57,85 @@ async function rolloutFiles(home, wanted) {
   return found;
 }
 
+// Notes can belong between two calls. Each action keeps the adjacent lists by reference.
+// Concurrent tools and shells inside one Desktop exec wrapper share the outer boundary.
+function timelineScanner(wanted) {
+  const scopes = new Map(), open = new Map();
+  let scope, notes = [], previous;
+  function reset() { open.clear(); scope = undefined; notes = []; previous = undefined; }
+  function observe(id) {
+    if (wanted.has(id)) { scope.ids.add(id); scopes.set(id, scope); }
+    else scope.foreign = true;
+  }
+  function begin(id, kind) {
+    if (!open.size) {
+      scope = {before: notes, after: [], ids: new Set()};
+      notes = [];
+      previous = undefined;
+    } else if (kind === 'wrapper' || [...open.values()].includes('wrapper')) {
+      // Overlapping outer wrappers do not identify the parent of each nested shell.
+      scope.foreign = true;
+    }
+    open.set(id, kind);
+    if (kind !== 'wrapper' || wanted.has(id)) observe(id);
+  }
+  function finish(id) {
+    if (!open.delete(id) || open.size) return;
+    notes = scope.after;
+    previous = undefined;
+  }
+  function shell(id, complete) {
+    if (!open.has(id)) {
+      if ([...open.values()].includes('wrapper')) { observe(id); return; }
+      begin(id, 'shell');
+    }
+    if (complete && open.get(id) === 'shell') finish(id);
+  }
+  function note(kind, text, at, line, id, format) {
+    if (open.size || !text) return;
+    // Desktop emits both a completed item and a response record for a public message.
+    if (previous?.kind === kind && (id && id === previous.id ||
+        (!id || !previous.id) && previous.format !== format && previous.text === text)) return;
+    notes.push({kind, text, at, line});
+    previous = {id, format, kind, text};
+  }
+  function foreign(id, started) {
+    if (open.has(id) && open.get(id) === 'foreign') { if (!started) finish(id); }
+    else if (open.size) scope.foreign = true;
+    else if (started && id) begin(id, 'foreign');
+    else reset();
+  }
+  return {scopes, reset, begin, finish, shell, note, foreign};
+}
+
+function timelineRows(ids, scopes) {
+  const groups = new Map(), byLine = new Map();
+  for (const id of ids) {
+    const group = scopes?.get(id);
+    if (!group || group.foreign) continue;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(id);
+  }
+  for (const [group, members] of groups) {
+    if (members.length !== group.ids.size) continue;
+    for (const position of ['before', 'after']) {
+      const toolCallId = position === 'before' ? members[0] : members.at(-1);
+      for (const note of group[position]) {
+        if (position === 'before' && byLine.has(note.line)) continue;
+        const kind = note.kind === 'commentary' && position === 'after' ? 'response' : note.kind;
+        byLine.set(note.line, {...note, kind, toolCallId, position});
+      }
+    }
+  }
+  return [...byLine.values()].sort((a, b) => a.line - b.line);
+}
+
 async function scan(file, thread, wanted) {
   const matches = new Map();
-  let turn, request, commentary, verified = false;
+  const timeline = timelineScanner(wanted);
+  let turn, request, commentary, verified = false, borrowed = false;
   const awaitingResponse = new Set();
-  function boundary() { request = undefined; commentary = undefined; awaitingResponse.clear(); }
+  function boundary() { request = undefined; commentary = undefined; awaitingResponse.clear(); timeline.reset(); }
   function match(id, text, at, line, complete) {
     if (!wanted.has(id)) return;
     if (!matches.has(id)) matches.set(id, {id, request, commentary});
@@ -87,9 +161,23 @@ async function scan(file, thread, wanted) {
         verified = true;
         continue;
       }
+      if (row.type === 'session_meta' || row.type === 'compacted') {
+        if (row.type === 'session_meta') borrowed = String(p.id ?? p.session_id).toLowerCase() !== thread;
+        boundary();
+        continue;
+      }
+      if (borrowed && p.thread_id === thread) borrowed = false;
+      if (borrowed) continue;
       if (p.thread_id && p.thread_id !== thread) continue;
-      if (p.channel === 'analysis' || p.item?.channel === 'analysis') continue;
+      if ((p.channel != null && !PHASES.has(p.channel)) ||
+          (p.item?.channel != null && !PHASES.has(p.item.channel))) continue;
       const t = p.type;
+      const itemRecord = row.type === 'event_msg' && ['item_started', 'item_completed'].includes(t) ? p.item : null;
+      if (['ContextCompaction', 'contextCompaction'].includes(itemRecord?.type) ||
+          (row.type === 'event_msg' && t === 'context_compacted')) {
+        boundary();
+        continue;
+      }
       if (row.type === 'turn_context' || (row.type === 'event_msg' && t === 'task_started')) {
         if (turn !== p.turn_id || t === 'task_started') boundary();
         turn = p.turn_id;
@@ -103,21 +191,40 @@ async function scan(file, thread, wanted) {
       // A source line is stable in the original JSONL, even with omitted/nonpublic items.
       const at = typeof row.timestamp === 'string' && Number.isFinite(Date.parse(row.timestamp)) ? row.timestamp : undefined;
       const item = row.type === 'event_msg' && t === 'item_completed' ? p.item : null;
+      const startedShell = row.type === 'event_msg' && t === 'item_started' && p.item?.type === 'CommandExecution' && p.item;
       if (row.type === 'response_item' && CALL.has(t)) {
         awaitingResponse.clear(); // Another action intervened before the next public message.
+        timeline.begin(p.call_id, t === 'custom_tool_call' && ['exec', 'functions.exec'].includes(p.name) ? 'wrapper' : 'call');
         match(p.call_id, 'Tool called', at, line, false);
-      } else if (row.type === 'response_item' && OUTPUT.has(t) && matches.has(p.call_id)) {
-        match(p.call_id, 'Tool returned a result', at, line, true);
-      } else if (item?.type === 'CommandExecution' || (row.type === 'event_msg' && ['exec_command_begin', 'exec_command_end'].includes(t))) {
-        const command = item || p;
+      } else if (row.type === 'response_item' && OUTPUT.has(t)) {
+        timeline.finish(p.call_id);
+        if (matches.has(p.call_id)) match(p.call_id, 'Tool returned a result', at, line, true);
+      } else if (startedShell || item?.type === 'CommandExecution' || (row.type === 'event_msg' && ['exec_command_begin', 'exec_command_end'].includes(t))) {
+        const command = startedShell || item || p;
+        const complete = !startedShell && t !== 'exec_command_begin';
         const exit = command.exit_code;
         const text = Number.isInteger(exit) ? 'Shell exited with code ' + exit :
-          command.status === 'failed' ? 'Shell execution failed' : t === 'exec_command_begin' ? 'Shell started' : 'Shell execution ended';
-        const id = item ? item.id : p.call_id;
+          command.status === 'failed' ? 'Shell execution failed' : complete ? 'Shell execution ended' : 'Shell started';
+        const id = startedShell || item ? command.id : p.call_id;
         if (!wanted.has(id)) awaitingResponse.clear();
-        match(id, text, at, line, t !== 'exec_command_begin');
+        timeline.shell(id, complete);
+        match(id, text, at, line, complete);
+      } else if ((row.type === 'response_item' && t === 'reasoning') || ['Reasoning', 'reasoning'].includes(item?.type)) {
+        // Only the explicit public summaries provided by the Responses or app-server protocol.
+        const parts = item ? item.summary : p.summary;
+        if (Array.isArray(parts)) {
+          const strings = item ? parts : parts.filter(part => part?.type === 'summary_text').map(part => part.text);
+          const text = publicText(strings.filter(s => typeof s === 'string').join(' '), false);
+          timeline.note('reasoning_summary', text, at, line, (item || p).id, row.type);
+        }
+      } else if ((itemRecord && !['UserMessage', 'AgentMessage', 'Reasoning', 'reasoning'].includes(itemRecord.type)) ||
+                 (row.type === 'response_item' && /_call(?:_output)?$/.test(t))) {
+        // An unrelated/unknown tool is an action boundary even when its own response item is missing.
+        awaitingResponse.clear();
+        timeline.foreign(itemRecord?.id || p.call_id, t === 'item_started');
       } else {
         let role, content;
+        if ((p.recipient && p.recipient !== 'all') || (item?.recipient && item.recipient !== 'all')) continue;
         if (row.type === 'response_item' && t === 'message') {
           if (p.role === 'assistant' && !(PHASES.has(p.phase) || p.phase == null)) continue;
           role = p.role; content = p.content;
@@ -134,6 +241,7 @@ async function scan(file, thread, wanted) {
           boundary();
           request = {kind: 'request', text, at, line};
         } else {
+          timeline.note('commentary', text, at, line, (item || p).id, row.type);
           for (const m of awaitingResponse) m.response = {kind: 'response', text, at, line};
           awaitingResponse.clear();
           commentary = {kind: 'commentary', text, at, line};
@@ -141,13 +249,16 @@ async function scan(file, thread, wanted) {
       }
     }
   } finally { records.close(); stream.destroy(); }
-  return matches;
+  return {matches, scopes: timeline.scopes};
 }
 
-function context(ids, matches, reason, unattributed) {
-  const found = ids.map(id => matches?.get(id)).filter(Boolean);
-  if (!found.length) return {status: 'unavailable', matched: 0, calls: ids.length,
-    summary: 'No linked Codex context', reason: reason || 'No matching tool call in this transcript', evidence: []};
+function context(ids, scanResult, reason, unattributed) {
+  const found = ids.map(id => scanResult?.matches.get(id)).filter(Boolean);
+  function withTimeline(value) {
+    return Object.defineProperty(value, 'timeline', {value: timelineRows(ids, scanResult?.scopes)});
+  }
+  if (!found.length) return withTimeline({status: 'unavailable', matched: 0, calls: ids.length,
+    summary: 'No linked Codex context', reason: reason || 'No matching tool call in this transcript', evidence: []});
   const sample = new Set([found[0], found.find(m => m.tool.text.includes('failed') || /code [1-9-]/.test(m.tool.text)), found.at(-1)]);
   const evidence = [], seen = new Set();
   for (const m of found) {
@@ -162,8 +273,8 @@ function context(ids, matches, reason, unattributed) {
   const basis = found[0].commentary || found[0].request;
   const summary = basis ? (basis.kind === 'request' ? 'User request · ' : 'Earlier agent update · ') + shortened(basis.text, 160) :
     'Codex · ' + found[0].tool.text;
-  return {status: partial ? 'partial' : 'matched', matched: found.length, calls: ids.length, summary, evidence,
-    ...(partial ? {reason: 'Some calls lack a matching transcript entry'} : {})};
+  return withTimeline({status: partial ? 'partial' : 'matched', matched: found.length, calls: ids.length, summary, evidence,
+    ...(partial ? {reason: 'Some calls lack a matching transcript entry'} : {})});
 }
 
 async function attachCodexContext(bursts, events, {codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex')} = {}) {

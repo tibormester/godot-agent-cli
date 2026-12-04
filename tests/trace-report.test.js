@@ -150,14 +150,17 @@ test('command rows use burst-relative times, duration bands and expandable escap
   assert.equal(expanded.bursts[0].events[2].id, 'third');
 });
 
-test('transcript links provide compact purpose and disclose only the selected evidence', () => {
-  const events = [call('a', 0), call('b', 120)];
+test('transcript links keep compact purpose, saved evidence, and missing context readable', () => {
+  const events = [call('a', 0), call('b', 120, {toolCallId:'shell-b'})];
   const report = buildReport(events, {limit:1});
   assert.equal(reportBursts(report).length, 1);
   assert.equal(reportBursts(report, true).length, 2);
   const current = report.bursts[0];
   const context = {status:'partial', summary:'Earlier agent update · Visiting the inventory screen', matched:1, calls:2,
     reason:'One unmatched call', evidence:[{kind:'response', text:'Inventory <worked>', line:391}]};
+  Object.defineProperty(context, 'timeline', {value: [
+    {...context.evidence[0], position:'after', toolCallId:'shell-b'}
+  ]});
   current.context = context;
   const findings = [{id:'finding', claim:'The screen opened', burstIds:[], codexContext:[{burstId:current.id,context}]}];
   assert.match(renderText(report), /Visiting the inventory screen/);
@@ -166,8 +169,67 @@ test('transcript links provide compact purpose and disclose only the selected ev
   assert.match(renderHtml(report, findings), /line 391<\/b> Inventory &lt;worked&gt;/);
   const expanded = buildReport(events, {only:[current.alias], expand:[current.alias]});
   expanded.bursts[0].context = context;
-  assert.match(renderText(expanded), /Following agent update · line 391 · Inventory <worked>/);
+  assert.match(renderText(expanded), /Agent update · Inventory <worked> \[line 391\]/);
   assert.match(JSON.stringify(expanded), /Inventory <worked>/);
   expanded.bursts[0].context = {status:'unavailable', summary:'No linked Codex context', reason:'Transcript unavailable', matched:0};
   assert.match(renderHtml(expanded), /No linked Codex context · Transcript unavailable/);
+});
+
+test('public updates bracket the entire shell, including a failure and retry, in all report formats', () => {
+  const events = [
+    call('start', 0, {toolCallId:'batch', command:'gdli launch'}),
+    call('fail', 2, {toolCallId:'batch', command:'gdli inspect --wrong', outcome:'error', code:'bad_flag'}),
+    call('retry', 5, {toolCallId:'next', command:'gdli inspect --game'})
+  ];
+  const name = buildReport(events).bursts[0].alias;
+  const long = 'Checking the supported flags for this Godot version. '.repeat(4) + 'Retry with --game.';
+  const note = (line, toolCallId, position, text, seconds, kind) => ({
+    line, toolCallId, position, text, at:call('', seconds).at, kind
+  });
+  const context = {status:'matched', matched:2, calls:2, summary:'User request · Inspect the game',
+    evidence:[{kind:'request', text:'Saved evidence only'}]};
+  Object.defineProperty(context, 'timeline', {value:[
+    note(10, 'batch', 'before', 'Opening the scene.', -1.1, 'commentary'),
+    note(20, 'batch', 'after', 'The flag failed.', 3, 'response'),
+    note(23, 'next', 'before', long, 4, 'reasoning_summary'),
+    note(26, 'next', 'after', 'The retry <worked>.', 6, 'response')
+  ]});
+  function report(options) {
+    const r = buildReport(events, {expand:[name], ...options});
+    r.bursts[0].context = context;
+    return r;
+  }
+  const expanded = report();
+  const text = renderText(expanded), html = renderHtml(expanded);
+  const ordered = ['Opening the scene.', 'gdli launch', 'gdli inspect --wrong', 'The flag failed.', 'Codex reasoning summary',
+    'gdli inspect --game', 'The retry'];
+  for (const output of [text, html.slice(html.indexOf('<tbody>'))]) {
+    let previous = -1;
+    for (const needle of ordered) {
+      const where = output.indexOf(needle);
+      assert.ok(where > previous, needle);
+      previous = where;
+    }
+    assert.doesNotMatch(output, /Saved evidence only/);
+  }
+  assert.match(html, /<details class="long-note"><summary>/);
+  assert.match(html, /The retry &lt;worked&gt;/);
+  assert.equal((html.match(/<tr class="context-row">/g) || []).length, 4);
+  assert.match(text, /−1.1s  Agent update/);
+  const json = JSON.parse(JSON.stringify(expanded));
+  assert.equal(json.summary.calls, 3);
+  assert.deepEqual(json.bursts[0].context.evidence.map(n => [n.line, n.anchorEventId, n.position]),
+    [[10,'start','before'], [20,'fail','after'], [23,'retry','before'], [26,'retry','after']]);
+
+  for (const options of [{rows:1, offset:1}, {outcome:'error'}]) {
+    const filtered = report(options);
+    const detail = JSON.parse(JSON.stringify(filtered)).bursts[0];
+    assert.deepEqual(detail.events.map(e => e.id), ['fail']);
+    assert.deepEqual(detail.context.evidence.map(e => e.line), [20]);
+    assert.match(renderText(filtered), /The flag failed/);
+    assert.doesNotMatch(renderText(filtered), /Opening the scene|The retry|supported flags/);
+    if (options.outcome) assert.doesNotMatch(renderHtml(filtered), /Opening the scene|The retry|supported flags/);
+  }
+  const compact = report({expand:[]});
+  assert.doesNotMatch(JSON.stringify(compact), /Opening the scene|The flag failed|Saved evidence|supported flags/);
 });

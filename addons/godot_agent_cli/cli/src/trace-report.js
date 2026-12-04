@@ -49,9 +49,16 @@ function makeBurst(events, id) {
   Object.defineProperty(burst, 'eventIds', {value: events.map(e => e.id)});
   Object.defineProperty(burst, 'toJSON', {value() {
     const output = {...this};
-    if (!this.events && this.context) {
-      const {evidence, ...summary} = this.context;
+    if (this.context) {
+      const {evidence, timeline, ...summary} = this.context;
       output.context = summary;
+      if (this.events) {
+        const shells = new Set(this.events.map(e => e.toolCallId).filter(Boolean));
+        // Preserve existing request and tool citations for scripts consuming expanded JSON.
+        const samples = (evidence || []).filter(e => shells.has(e.toolCallId) && ['request', 'tool'].includes(e.kind));
+        const notes = [...historyRows(this, this.events)].filter(row => row.anchorEventId);
+        summary.evidence = [...samples, ...notes].sort((a, b) => a.line - b.line);
+      }
     }
     if (!this.events && this.intents?.length > 2) {
       output.intents = this.intents.slice(0, 2);
@@ -248,6 +255,32 @@ function eventRows(burst, outcome) {
   return outcome ? events.filter(e => e.outcome === outcome) : events;
 }
 
+// Resolve the boundary against the entire shell call. Paging or filtering out its
+// first/last invocation must never move an agent update onto a different command.
+function* historyRows(burst, events) {
+  const notes = burst.context?.timeline;
+  if (!notes?.length || !events.length) { yield* events; return; }
+  const shells = new Map();
+  for (const event of eventRows(burst)) {
+    if (!event.toolCallId) continue;
+    if (!shells.has(event.toolCallId)) shells.set(event.toolCallId, {before: event.id});
+    shells.get(event.toolCallId).after = event.id;
+  }
+  const placements = new Map();
+  for (const note of notes) {
+    const anchorEventId = shells.get(note.toolCallId)?.[note.position];
+    if (!anchorEventId) continue;
+    if (!placements.has(anchorEventId)) placements.set(anchorEventId, {before: [], after: []});
+    placements.get(anchorEventId)[note.position].push({...note, anchorEventId});
+  }
+  for (const event of events) {
+    const adjacent = placements.get(event.id);
+    if (adjacent) yield* adjacent.before;
+    yield event;
+    if (adjacent) yield* adjacent.after;
+  }
+}
+
 function reportBursts(report, includeEarlier = false) {
   return includeEarlier && report[archive] ? report[archive] : report.bursts;
 }
@@ -288,6 +321,15 @@ function hasDuration(e) {
   return !(e.outcome === 'unknown' && e.durationMs === 0);
 }
 
+function updateTime(at, base) {
+  const elapsed = Date.parse(at) - base;
+  return Number.isFinite(elapsed) ? (elapsed < 0 ? '−' : '+') + duration(Math.abs(elapsed)) : '';
+}
+
+function updateLabel(item) {
+  return item.kind === 'reasoning_summary' ? 'Codex reasoning summary' : 'Agent update';
+}
+
 function burstPurpose(b) {
   if (b.intents?.length) {
     const detail = [];
@@ -305,7 +347,7 @@ function contextStatus(c) {
 }
 
 function excerptLabel(item) {
-  const label = {request: 'User request', commentary: 'Earlier agent update', tool: 'Tool', response: 'Following agent update'}[item.kind] || 'Transcript';
+  const label = {request: 'User request', commentary: 'Earlier agent update', tool: 'Tool', response: 'Following agent update', reasoning_summary: 'Codex reasoning summary'}[item.kind] || 'Transcript';
   return label + (Number.isInteger(item.line) ? ' · line ' + item.line : '');
 }
 
@@ -331,11 +373,15 @@ function renderText(report) {
       if (b.intents?.length === 1 && b.labeledCalls === b.count && purpose !== b.intents[0]) lines.push('  Intent · ' + b.intents[0]);
       if (b.context?.matched) {
         lines.push('  Codex transcript · ' + contextStatus(b.context));
-        for (const item of b.context.evidence) lines.push('    ' + excerptLabel(item) + ' · ' + item.text);
       }
     }
     let lastIntent;
-    for (const e of b.events || []) {
+    for (const e of historyRows(b, b.events || [])) {
+      if (e.anchorEventId) {
+        const at = updateTime(e.at, start(b));
+        lines.push('    ' + (at ? at + '  ' : '') + updateLabel(e) + ' · ' + e.text + ' [line ' + e.line + ']');
+        continue;
+      }
       if (b.intents && (b.intents.length > 1 || b.labeledCalls < b.count) && e.intent !== lastIntent) lines.push('  Intent · ' + (e.intent || 'untagged'));
       lastIntent = e.intent;
       const command = rowCommand(e);
@@ -354,4 +400,4 @@ function renderHtml(report, findings, options) {
   return require('./trace-view').renderHtml(report, findings, options, reportBursts(report, true), b => eventRows(b, report.outcome));
 }
 
-module.exports = { buildReport, renderText, renderHtml, reportBursts, duration, rowCommand, rowOutcome, hasDuration, short, burstPurpose, contextStatus, excerptLabel };
+module.exports = { buildReport, renderText, renderHtml, reportBursts, duration, rowCommand, rowOutcome, hasDuration, short, burstPurpose, contextStatus, excerptLabel, historyRows, updateTime, updateLabel };

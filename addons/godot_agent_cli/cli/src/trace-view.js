@@ -1,6 +1,7 @@
 // Static HTML: native disclosures and fragment links also work in an offline file.
 const { aliasFor } = require('./trace-alias');
-const { duration, rowCommand, rowOutcome, hasDuration, short, burstPurpose, contextStatus, excerptLabel } = require('./trace-report');
+const { duration, rowCommand, rowOutcome, hasDuration, short, burstPurpose, contextStatus, excerptLabel,
+  historyRows, updateTime, updateLabel } = require('./trace-report');
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -24,11 +25,20 @@ function commandCell(e, legacy) {
   return `<details class="long-command"><summary title="Show complete command"><code>${esc(preview)}</code></summary><code class="complete">${esc(command)}</code></details>`;
 }
 
+function updateRow(note, base) {
+  const label = `<strong title="Codex transcript · line ${esc(note.line)}">${esc(updateLabel(note))}</strong>`;
+  const preview = short(note.text, 160);
+  const message = preview === note.text ? label + ' ' + esc(note.text) :
+    `<details class="long-note"><summary>${label} <span class="preview">${esc(preview)}</span></summary><div>${esc(note.text)}</div></details>`;
+  return `<tr class="context-row"><td class="elapsed">${esc(updateTime(note.at, base))}</td><td colspan="4">${message}</td></tr>`;
+}
+
 function eventTable(burst, events) {
   const base = Date.parse(burst.at);
   const legacy = events.length && events.every(e => !e.command);
   let lastIntent;
-  const body = events.map(e => {
+  const body = [...historyRows(burst, events)].map(e => {
+    if (e.anchorEventId) return updateRow(e, base);
     const target = ['game', 'editor', 'both'].includes(e.target) ? e.target : 'auto';
     const latency = e.durationMs < 10 ? 'under10' : e.durationMs < 100 ? 'under100' : e.durationMs < 1000 ? 'under1000' : 'over1000';
     const elapsed = hasDuration(e) ? `<span class="latency ${latency}" title="${e.durationMs} ms">${duration(e.durationMs)}</span>` : '<span title="Duration unknown">—</span>';
@@ -46,8 +56,9 @@ function transcript(context, burstId) {
   if (!context) return '';
   const label = 'Codex transcript' + (burstId ? ' · ' + esc(aliasFor(burstId)) : '') + ' · ' + esc(contextStatus(context));
   if (!context.matched) return `<p class="meta">${label}</p>`;
-  const evidence = context.evidence.map(item => `<li><b>${esc(excerptLabel(item))}</b> ${esc(item.text)}</li>`).join('');
-  return `<details class="transcript"><summary>${label}</summary><p>${esc(context.summary)}</p><ul>${evidence}</ul></details>`;
+  const excerpts = burstId ? context.evidence : context.evidence.filter(item => item.kind === 'request');
+  const evidence = excerpts.map(item => `<li><b>${esc(excerptLabel(item))}</b> ${esc(item.text)}</li>`).join('');
+  return `<details class="transcript"><summary>${label}</summary><p>${esc(context.summary)}</p>${evidence ? '<ul>' + evidence + '</ul>' : ''}</details>`;
 }
 
 function savedContext(entry) {
@@ -126,6 +137,11 @@ function renderHtml(report, findings = [], options = {}, matching, eventsFor) {
     .long-command { padding:0; border:0 }
     .long-command summary { padding:0 }
     .long-command summary code { margin:0 }
+    .context-row { color:#39594e; background:#edf2ee }
+    .context-row td[colspan] { white-space:normal; overflow-wrap:anywhere; border-left:2px solid #90ac9e }
+    .context-row strong { font-weight:600; margin-right:.35rem }
+    .long-note,.long-note summary { border:0; margin:0; padding:0 }
+    .long-note[open] .preview { display:none }
     .complete { display:block; padding:.5rem .65rem; margin-top:.35rem; background:#e9ede9 }
     .elapsed,.intent { color:#4c6258 }
     .intent { padding-bottom:.2rem; font-style:italic }

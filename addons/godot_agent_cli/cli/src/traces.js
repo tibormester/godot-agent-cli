@@ -19,7 +19,7 @@ const HELP = `gdli traces · project-local observability
     --focus P-id | --thread ID|current | --source development|test|experiment|review|all
     --limit N | --packet E-id     Change the view size or inspect frozen evidence.
     --trends                      Compare weekly activity, failures and script usage.
-    --context                     Link bursts to relevant messages in local Codex transcripts.
+    --context                     Show linked public Codex updates between commands in a burst.
     --full-commands               Print unabridged command arguments in expanded text rows.
   due [--min-bursts N] [--min-threads N] [--feature LABEL] [--source SOURCE]
   next                            Get one agent job for the evidence or unfinished findings.
@@ -88,7 +88,13 @@ async function citedContext(root, input) {
   const packet = review.packetById(root, input.packetId);
   const { bursts } = buildReport(packet.events, {source: packet.source, groups: packet.bursts, only: input.burstIds});
   await require('./trace-context').attachCodexContext(bursts, packet.events);
-  return bursts.map(b => ({burstId: b.id, context: b.context}));
+  return bursts.map(b => {
+    const context = b.context;
+    // The timeline already deduplicates Codex's two records of the same public message.
+    const samples = context.evidence.filter(item => ['request', 'tool'].includes(item.kind));
+    const evidence = samples.concat(context.timeline).sort((a, b) => a.line - b.line);
+    return {burstId: b.id, context: {...context, evidence}};
+  });
 }
 
 function contextLines(entry) {

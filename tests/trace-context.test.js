@@ -113,3 +113,80 @@ test('legacy traces, duplicate parent calls, and very long conversation text sta
   const legacy = fixture(t, [undefined]);
   assert.match((await legacy.load()).reason, /No recorded tool call ID/);
 });
+
+test('interleaves all adjacent public notes around a failure and retry with one citation per message', async t => {
+  const f = fixture(t, ['first', 'failed', 'retry', 'last']);
+  const wrapper = id => response('custom_tool_call', {call_id:id, name:'exec'});
+  const done = id => response('custom_tool_call_output', {call_id:id});
+  const note = (id, text) => [
+    event('item_completed', {item:{type:'AgentMessage', id, phase:'commentary', content:[{type:'Text',text}]}}),
+    response('message', {role:'assistant', id, phase:'commentary', content:[{type:'output_text',text}]})
+  ];
+  f.write([
+    msg('user', 'Open the level'), ...note('intro', 'Checking the level.'), call('first'), result('first'),
+    wrapper('second-wrapper'), shell(f.thread, 'failed', 1), done('second-wrapper'),
+    event('item_completed', {item:{type:'Reasoning', id:'summary', summary:['Check the target.'], content:['SECRET']}}),
+    response('reasoning', {id:'summary', summary:[{type:'summary_text', text:'Check the target.'}], content:'SECRET'}),
+    response('reasoning', {id:'no-summary', summary:[{text:'SECRET'},{type:'raw_text', text:'SECRET'}], encrypted_content:'SECRET'}),
+    ...note('update', 'Retrying against the editor.'), wrapper('third-wrapper'), shell(f.thread, 'retry', 0), done('third-wrapper'),
+    response('reasoning', {summary:[{type:'summary_text', text:'The editor accepted the call.'}]}),
+    call('last'), result('last'), msg('assistant','Done.','final_answer')
+  ]);
+  const c = await f.load();
+  assert.deepEqual(c.timeline.map(r => [r.toolCallId,r.position,r.kind,r.text]), [
+    ['first','before','commentary','Checking the level.'],
+    ['failed','after','reasoning_summary','Check the target.'],
+    ['failed','after','response','Retrying against the editor.'],
+    ['retry','after','reasoning_summary','The editor accepted the call.'],
+    ['last','after','response','Done.']
+  ]);
+  assert.deepEqual(c.timeline.map(r => r.line), c.timeline.map(r => r.line).sort((a,b) => a - b));
+  assert.ok(c.timeline.every(r => r.at === date));
+  assert.match(c.summary, /Earlier agent update.*Checking the level/);
+  assert.doesNotMatch(JSON.stringify(c), /timeline|Check the target|SECRET/);
+  assert.doesNotMatch(JSON.stringify(c.timeline), /SECRET/);
+});
+
+test('ignores private reasoning, stale notes across unrelated work, compaction and fork history', async t => {
+  const f = fixture(t, ['a','b']);
+  f.write([
+    row('session_meta', {id:randomUUID()}), msg('assistant','SECRET inherited history','commentary'), call('a'), result('a'),
+    event('task_started', {thread_id:f.thread, turn_id:'child'}), msg('user','Check the scene.'),
+    msg('assistant','SECRET unrelated tool','commentary'), call('unrelated'), result('unrelated'),
+    response('reasoning', {channel:'analysis', summary:[{type:'summary_text',text:'SECRET'}]}),
+    event('item_completed', {item:{type:'Reasoning', channel:'analysis', summary:['SECRET']}}),
+    response('reasoning', {summary:[], content:[{text:'SECRET'}], encrypted_content:'SECRET'}),
+    msg('assistant','Checking the scene.','commentary'), call('a'), result('a'), row('compacted', {message:'SECRET'}),
+    msg('assistant','Checking the next scene.','commentary'), call('b'), result('b'), call('other'), result('other'),
+    msg('assistant','SECRET unrelated follow-up','final_answer'), event('task_complete', {})
+  ]);
+  assert.deepEqual((await f.load()).timeline.map(r => r.text), ['Checking the scene.','Checking the next scene.']);
+});
+
+test('treats a multi-shell wrapper as a group and withholds outer updates on mixed or separate bursts', async t => {
+  const f = fixture(t, ['a','b']);
+  const begin = response('custom_tool_call',{name:'exec', call_id:'batch'});
+  const end = response('custom_tool_call_output',{call_id:'batch'});
+  const before = msg('assistant','Starting the batch.','commentary');
+  const after = msg('assistant','The batch finished.','commentary');
+  f.write([before, begin, shell(f.thread,'b',0), shell(f.thread,'a',1), end, after]);
+  assert.deepEqual((await f.load()).timeline.map(r => [r.toolCallId,r.position]), [['a','before'],['b','after']]);
+  const separate = fixture(t, ['a']);
+  separate.write([before, begin, shell(separate.thread,'b',0), shell(separate.thread,'a',1), end, after]);
+  assert.deepEqual((await separate.load()).timeline, []);
+  f.write([before, call('a'), call('foreign'), result('a'), after, result('foreign'), after]);
+  assert.deepEqual((await f.load()).timeline, []);
+});
+
+test('unknown tool items and internal-only channels cannot insert updates into a GDLI timeline', async t => {
+  const f = fixture(t, ['a','b']);
+  f.write([call('a'), result('a'), event('item_started', {item:{type:'CollabToolCall', id:'other'}}),
+    msg('assistant','SECRET unrelated active call','commentary'), event('item_completed',{item:{type:'CollabToolCall',id:'other'}}),
+    response('message', {role:'assistant', channel:'internal', content:'SECRET'}),
+    response('message', {role:'assistant', recipient:'sibling', content:'SECRET'}),
+    event('item_completed', {item:{type:'AgentMessage', recipient:'sibling', phase:'commentary', content:'SECRET'}}),
+    event('item_completed',{item:{type:'Reasoning', channel:'internal', summary:['SECRET']}}),
+    msg('assistant','SECRET before compaction','commentary'), event('item_completed',{item:{type:'ContextCompaction'}}),
+    call('b'), result('b'), msg('assistant','Finished.','partial_answer')]);
+  assert.deepEqual((await f.load()).timeline.map(r => r.text), ['Finished.']);
+});

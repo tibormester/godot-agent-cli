@@ -111,10 +111,12 @@ test('three-word aliases are stable across readers and ambiguous names require c
   assert.equal(resolveAlias(ids[1], ids), ids[1]);
 });
 
-test('an analyst can cite friendly names and preserve matched context after the local transcript expires', t => {
+test('a finding preserves the public update between calls after the local transcript expires', t => {
   const root = fixture(t);
-  const thread = randomUUID(), call = 'exec-' + randomUUID();
-  const p = review.prepare(root, [event(thread, {toolCallId: call})]);
+  const thread = randomUUID(), first = 'exec-' + randomUUID(), retry = 'exec-' + randomUUID();
+  const at = Date.now();
+  const p = review.prepare(root, [event(thread, {at: new Date(at).toISOString(), toolCallId: first}),
+    event(thread, {at: new Date(at + 2000).toISOString(), toolCallId: retry, outcome: 'ok'})]);
   const burst = p.bursts[0].id, name = aliasFor(burst);
   const codexHome = path.join(root, 'codex-home');
   const dir = path.join(codexHome, 'archived_sessions');
@@ -124,7 +126,10 @@ test('an analyst can cite friendly names and preserve matched context after the 
     ['session_meta', {id: thread}],
     ['event_msg', {type: 'task_started', turn_id: 'a'}],
     ['event_msg', {type: 'user_message', message: 'Check whether the opening scene has four units.'}],
-    ['event_msg', {type: 'item_completed', item: {type: 'CommandExecution', id: call, exit_code: 0}}],
+    ['event_msg', {type: 'item_completed', item: {type: 'CommandExecution', id: first, exit_code: 1}}],
+    ['response_item', {type: 'reasoning', summary: [{type: 'summary_text', text: 'Retry with the game target.'}],
+      content: [{type: 'reasoning_text', text: 'PRIVATE-CONTENT'}]}],
+    ['event_msg', {type: 'item_completed', item: {type: 'CommandExecution', id: retry, exit_code: 0}}],
     ['event_msg', {type: 'agent_message', phase: 'commentary', message: 'The scene has four units.'}]
   ];
   fs.writeFileSync(rollout, rows.map(([type, payload]) => JSON.stringify({type, payload, timestamp: p.at})).join('\n'));
@@ -141,6 +146,10 @@ test('an analyst can cite friendly names and preserve matched context after the 
   assert.equal(compact.context.evidence, undefined);
   const detailed = run('show', name, ...selection, '--context').bursts[0];
   assert.equal(detailed.context.evidence.at(-1).text, 'The scene has four units.');
+  assert.ok(detailed.context.evidence.some(item => item.kind === 'request' && !item.anchorEventId));
+  assert.ok(detailed.context.evidence.some(item => item.kind === 'tool' && item.toolCallId === first));
+  assert.equal(detailed.context.evidence.filter(item => item.text === 'Retry with the game target.').length, 1);
+  assert.doesNotMatch(JSON.stringify(detailed), /PRIVATE-CONTENT/);
   const file = path.join(root, 'claim.json');
   fs.writeFileSync(file, JSON.stringify({claim: 'The requested scene was inspected.', packetId: aliasFor(p.id), burstIds: [name]}));
   const finding = run('record', '--file', file, '--context');
@@ -148,7 +157,11 @@ test('an analyst can cite friendly names and preserve matched context after the 
   assert.equal(run('show', name, ...selection, '--context').bursts[0].context.status, 'unavailable');
   const saved = run('findings', finding.alias);
   assert.deepEqual([saved.packetId, saved.burstIds[0]], [p.id, burst]);
-  assert.equal(saved.codexContext[0].context.evidence.at(-1).text, 'The scene has four units.');
+  const savedEvidence = saved.codexContext[0].context.evidence;
+  assert.equal(savedEvidence.at(-1).text, 'The scene has four units.');
+  const note = savedEvidence.filter(item => item.kind === 'reasoning_summary');
+  assert.deepEqual(note.map(item => [item.text, item.line]), [['Retry with the game target.', 5]]);
+  assert.doesNotMatch(JSON.stringify(saved), /PRIVATE-CONTENT/);
   assert.match(fs.readFileSync(run('view', ...selection).path, 'utf8'), /The scene has four units/);
   run('correct', finding.alias, '--note', 'This answered the scene check.');
   run('finish', aliasFor(p.id));
