@@ -51,7 +51,11 @@ function send(port, cmd, params = {}, host = HOST, opts = {}) {
       finish();
       reject(e);
     };
-    const timeout = () => fail(new Error(`request timed out after ${timeoutMs}ms`));
+    const timeout = () => {
+      const error = new Error(`request timed out after ${timeoutMs}ms`);
+      error.traceCode = 'timeout';
+      fail(error);
+    };
     const deadlineTimer = setTimeout(timeout, timeoutMs);
     if (warningMs > 0) {
       warningTimer = setTimeout(() => {

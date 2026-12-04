@@ -10,10 +10,43 @@ const launch = require('../src/launch');
 const install = require('../src/install');
 const fmt = require('../src/format');
 const timing = require('../src/timing');
+const traceStore = require('../src/trace-store');
 
 const META_VERBS = new Set(['launch', 'status', 'kill', 'check', 'install', 'help', 'verbs']);
 
 const RAW_ARGS = process.argv.slice(2);
+const GLOBAL_VALUES = new Set(['--port', '--scene', '--godot', '--timeout', '--timewarning']);
+// Only registered verbs and known CLI names can enter metadata. An unknown token
+// might be a path, script body, or credential pasted in the wrong position.
+const KNOWN_HEADS = new Set([...META_VERBS, 'eval', 'inspect', 'click', 'drag', 'screenshot']);
+const commandIndex = (() => {
+  for (let i = 0; i < RAW_ARGS.length; i++) {
+    if (GLOBAL_VALUES.has(RAW_ARGS[i])) i++;
+    else if (!RAW_ARGS[i].startsWith('-')) return i;
+  }
+  return -1;
+})();
+const tracesCommand = RAW_ARGS[commandIndex] === 'traces' ||
+  (RAW_ARGS[commandIndex] === 'help' && RAW_ARGS[commandIndex + 1] === 'traces');
+let trace;
+
+function note(stage, target) {
+  if (!trace) return;
+  trace.event.stage = stage;
+  if (target) trace.event.target = target;
+}
+
+function noteVerb(name, rest) {
+  if (!trace) return;
+  trace.event.verb = /^[\w-]+(?: [\w-]+)*$/.test(name) && name.length <= 160 ? name : 'unknown';
+  if (META_VERBS.has(name)) trace.event.verbOrigin = 'builtin';
+  if (name === 'eval') {
+    if (rest.includes('--list')) trace.event.evalMode = 'list';
+    else if (rest.includes('--save')) trace.event.evalMode = 'save';
+    else if (rest.includes('--file')) trace.event.evalMode = 'file';
+    else trace.event.evalMode = rest[0]?.startsWith('@') ? 'handle' : 'inline';
+  }
+}
 
 function gdliLogPath() {
   return path.join(sessionDir(projectRoot()), 'failures.log');
@@ -42,7 +75,9 @@ function flushPendingSession(logFile) {
 // Append a failed command to the per-project failure log (best-effort; never throws). A testing aid:
 // review .gdli/failures.log to see what went wrong this session. The session marker (if any) is flushed
 // just before the first failure of that session.
-function recordFailure(code, message) {
+function recordFailure(code, message, traceCode = code) {
+  if (tracesCommand) return;
+  if (trace) trace.event.code = /^[a-zA-Z][a-zA-Z_0-9]{0,47}$/.test(traceCode) ? traceCode : 'other_error';
   try {
     const file = gdliLogPath();
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -143,6 +178,7 @@ async function stopTransient(instance) {
 // Keep the verified endpoint for the lifetime of the action, even if another launch
 // changes the shared port file. Only stop private instances started by this command.
 async function withInstance(rest, opts, action, target) {
+  note('connect', targetMode(opts, target));
   const existing = await findInstance(opts, target);
   if (existing) {
     if (opts.headless && opts.port == null && !opts.json) process.stderr.write(`(using running ${existing.mode})\n`);
@@ -150,6 +186,7 @@ async function withInstance(rest, opts, action, target) {
   }
   const mode = targetMode(opts, target) || autoLaunchMode(rest);
   const headless = opts.headless || defaultsToHeadless(rest, opts);
+  note('launch', mode);
   const instance = await autoLaunch(mode, opts, headless);
   try {
     if (!opts.json) process.stderr.write(headless
@@ -163,6 +200,7 @@ async function withInstance(rest, opts, action, target) {
 
 async function handleHelp(rest, opts) {
   const verbName = rest.join(' ');
+  note('connect', targetMode(opts));
   const instance = await findInstance(opts);
   if (!instance) {
     const mode = targetMode(opts);
@@ -170,10 +208,12 @@ async function handleHelp(rest, opts) {
       emitErr('no_instance', `${mode} instance not running (gdli launch)`, opts);
       return 1;
     }
+    note('local', 'local');
     fmt.printLine(fmt.STATIC_USAGE, opts.json, { usage: 'offline' });
     return 0;
   }
   const registry = await fetchRegistry(instance.port, timing.sendOptions(opts, instance.mode));
+  note('lookup', instance.mode);
   if (verbName) {
     const v = registry.find((x) => x.name === verbName);
     if (!v) {
@@ -188,8 +228,10 @@ async function handleHelp(rest, opts) {
 }
 
 async function handleVerbs(opts) {
-  const registry = await withInstance(['verbs'], opts, (instance) =>
-    fetchRegistry(instance.port, timing.sendOptions(opts, instance.mode)));
+  const registry = await withInstance(['verbs'], opts, (instance) => {
+    note('lookup', instance.mode);
+    return fetchRegistry(instance.port, timing.sendOptions(opts, instance.mode));
+  });
   fmt.printLine(fmt.renderRegistry(registry), opts.json, registry);
   return 0;
 }
@@ -213,6 +255,7 @@ function saveScreenshot(tokens, res, opts) {
 // Hybrid compile check: use a running instance if one's up (fast `check` server verb), else spawn a
 // headless Godot to re-parse the project. Either way: print 'ok', or the failing files (+ messages).
 async function handleCheck(opts) {
+  note('connect', targetMode(opts));
   const instance = await findInstance(opts);
 
   let failures = [];
@@ -220,6 +263,7 @@ async function handleCheck(opts) {
   let warning = null;
   if (instance) {
     const target = instance.mode || targetForPort(instance.port);
+    note('check', target);
     const res = await send(instance.port, 'check', {}, undefined, timing.sendOptions(opts, target));
     if (!res.ok) { emitErr(res.err.code, res.err.message, opts); return 1; }
     failures = res.data && res.data.failures;
@@ -229,6 +273,7 @@ async function handleCheck(opts) {
     }
     warning = res.warning || null;
   } else {
+    note('check', 'headless');
     const r = await launch.check(opts);
     if (r.error) { emitErr('check_error', r.error.message || r.error, opts); return 1; }
     failures = r.failures;
@@ -258,16 +303,24 @@ async function handleCheck(opts) {
 
 async function handleServerVerb(rest, opts) {
   const { name, res } = await withInstance(rest, opts, async (source) => {
+    note('lookup', source.mode);
     const registry = await fetchRegistry(source.port, timing.sendOptions(opts, source.mode));
     const verb = matchVerb(registry, rest);
     if (!verb) {
-      throw clientErr(`unknown verb: ${rest.join(' ')}`);
+      throw Object.assign(clientErr(`unknown verb: ${rest.join(' ')}`), { traceCode: 'unknown_verb' });
     }
+    noteVerb(verb.name, verb.rest);
 
     const target = targetMode(opts, verb.meta.target);
     const dispatch = async ({ port, mode }) => {
       const sendTarget = target || mode || targetForPort(port);
-      const res = await send(port, '__gdli_run', { tokens: rest }, undefined, timing.sendOptions(opts, sendTarget, rest));
+      note('connect', sendTarget);
+      const params = { tokens: rest };
+      if (trace) params.trace = true;
+      const res = await send(port, '__gdli_run', params, undefined, timing.sendOptions(opts, sendTarget, rest));
+      if (trace && ['project', 'builtin'].includes(res.trace?.origin)) trace.event.verbOrigin = res.trace.origin;
+      const actualTarget = ['game', 'editor'].includes(res.trace?.target) ? res.trace.target : null;
+      note(['parse', 'lookup'].includes(res.err?.stage) ? res.err.stage : 'execute', actualTarget);
       return { name: verb.name, res };
     };
     if (opts.port != null || !target || target === source.mode) return dispatch(source);
@@ -277,21 +330,36 @@ async function handleServerVerb(rest, opts) {
     emitErr(res.err.code, res.err.message, opts);
     return 1;
   }
-  if (name === 'screenshot') return saveScreenshot(rest, res, opts);
+  if (name === 'screenshot') {
+    note('output');
+    return saveScreenshot(rest, res, opts);
+  }
   fmt.printOk(res.data, opts.json, res, opts.data);
   return 0;
 }
 
 async function main() {
-  currentSession(); // Reject an invalid shell selection before touching files or a listener.
+  if (tracesCommand) {
+    const args = RAW_ARGS[commandIndex] === 'help' ? ['help'] : RAW_ARGS.slice(commandIndex + 1);
+    if (RAW_ARGS.includes('--json') && !args.includes('--json')) args.push('--json');
+    return require('../src/traces').run(projectRoot(), args);
+  }
+  const initial = RAW_ARGS[commandIndex];
+  const verb = KNOWN_HEADS.has(initial) ? initial : 'unknown';
+  if (process.env.GDLI_TRACE !== '0') trace = traceStore.start(projectRoot(), verb);
+  currentSession(); // Reject an invalid playtest selection before touching instance files or a listener.
   const { opts, rest } = parseGlobals(process.argv.slice(2));
 
   if (rest.length === 0) {
+    noteVerb('help', []);
+    note('local', 'local');
     fmt.printLine(fmt.STATIC_USAGE, opts.json, { usage: 'offline' });
     return 0;
   }
 
   const head = rest[0];
+  if (KNOWN_HEADS.has(head)) noteVerb(head, rest.slice(1));
+  note('parse', targetMode(opts));
 
   if (opts.all && head !== 'kill') {
     emitErr('client_error', '--all/--both only applies to kill', opts);
@@ -302,6 +370,7 @@ async function main() {
   if (head === 'verbs') return handleVerbs(opts);
 
   if (head === 'launch') {
+    note('launch', opts.inEditor || opts.editor ? 'editor' : 'game');
     const r = await launch.launch({ ...opts, saveTiming: true });
     if (r.ok === false) { emitErr('launch_failed', r.line, opts); return 1; }
     if (r.launched) logSession(opts.inEditor ? 'in-editor' : r.mode);
@@ -310,12 +379,14 @@ async function main() {
     return 0;
   }
   if (head === 'status') {
+    note('local', 'both');
     const r = await launch.status(rest[1]);
     fmt.printLine(r.line, opts.json, { game: r.game, editor: r.editor, session: r.session });
     return 0;
   }
   if (head === 'check') return handleCheck(opts);
   if (head === 'kill') {
+    note('local', opts.inEditor ? 'editor' : opts.all ? 'both' : opts.editor ? 'editor' : opts.game ? 'game' : 'both');
     if (opts.all) opts.game = opts.editor = false;
     const r = await launch.kill(opts);
     if (r.ok === false) { emitErr('kill_failed', r.line, opts); return 1; }
@@ -323,6 +394,7 @@ async function main() {
     return 0;
   }
   if (head === 'install') {
+    note('local', 'local');
     const r = install.install(opts, rest.slice(1));
     if (!r.ok) {
       emitErr('client_error', r.line, opts);
@@ -336,11 +408,15 @@ async function main() {
 }
 
 main()
-  .then((code) => { process.exitCode = code || 0; })
+  .then((code) => {
+    process.exitCode = code || 0;
+    traceStore.finish(trace, process.exitCode);
+  })
   .catch((e) => {
     const json = process.argv.includes('--json');
     const code = e.code || 'client_error';
-    recordFailure(code, e.message);
+    recordFailure(code, e.message, e.traceCode || code);
+    traceStore.finish(trace, 1);
     fmt.printErr(code, e.message, json);
     process.exitCode = 1;
   });

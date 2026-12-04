@@ -46,6 +46,7 @@ The click reports scene changes after one frame. Open `menu.webp` to see what th
 - [CLI manual](addons/godot_agent_cli/cli/README.md) — launch a scene, compare snapshots, and run GDScript. Use `gdli verbs` to see the commands available in your project.
 - [Arena walkthrough](addons/gdli_plugin_example/docs/ARENA.md) — play through a loot drop and inventory change in the example project.
 - [Agent skills](addons/godot_agent_cli/skills/) — give a coding agent a workflow for debugging, playtesting, or extending GDLI.
+- [Review GDLI usage](addons/godot_agent_cli/cli/README.md#review-gdli-usage) — record calls locally, inspect bursts and review experiments with their original evidence.
 - [Plugin authoring guide](addons/godot_agent_cli/cli/docs/PLUGINS.md) — add commands specific to your game.
 
 [MIT license](LICENSE)

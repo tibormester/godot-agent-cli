@@ -105,9 +105,10 @@ Set up the addon in your Godot project:
 
 Other:
   gdli check                                                 compile-check every .gd -> 'ok' or errors
+  gdli traces help                                           record local calls and review evidence
 
 Client-meta verbs (work offline):
-  launch, status, kill, check, install, help, verbs
+  launch, status, kill, check, install, help, verbs, traces
 
 Once an instance is up, 'gdli verbs' lists every live server verb (scene load, node add, inspect,
 screenshot, ...) and 'gdli help <verb>' details one. --godot/--scene apply to 'gdli launch' only.

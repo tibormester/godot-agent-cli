@@ -8,6 +8,7 @@ const ERR_KEY := "__err"
 
 var _verbs := {}     # name -> {module, name, handler:Callable, meta:Dictionary}
 var _disabled := {}  # module -> true  (denylist: everything registered is on by default)
+var registration_origin := ""  # Set during the server's built-in and project registration passes.
 
 static func err(code: String, message: String) -> Dictionary:
 	return {ERR_KEY: true, "code": code, "message": message}
@@ -41,7 +42,7 @@ func all_modules() -> Array:
 	return seen.keys()
 
 func register(module: String, name: String, handler: Callable, meta: Dictionary) -> void:
-	_verbs[name] = {"module": module, "name": name, "handler": handler, "meta": meta}
+	_verbs[name] = {"module": module, "name": name, "handler": handler, "meta": meta, "origin": registration_origin}
 
 func has(name: String) -> bool:
 	return _verbs.has(name)

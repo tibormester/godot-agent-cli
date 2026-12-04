@@ -1,0 +1,103 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const review = require('../addons/godot_agent_cli/cli/src/trace-review');
+const { start, finish, setEnabled } = require('../addons/godot_agent_cli/cli/src/trace-store');
+const cli = path.resolve(__dirname, '../addons/godot_agent_cli/cli/bin/gdli.js');
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gdli-evidence-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, 'project.godot'), 'config_version=5\n');
+  return root;
+}
+function event(threadId, overrides = {}) {
+  return { id: randomUUID(), at: new Date().toISOString(), durationMs: 1, source: 'development',
+    threadId, verb: 'inspect', target: 'game', outcome: 'error', stage: 'parse', code: 'bad_params', ...overrides };
+}
+function invoke(root, ...args) {
+  const result = spawnSync(process.execPath, [cli, 'traces', ...args, '--json'], { cwd: root, encoding: 'utf8' });
+  const response = JSON.parse(result.stdout);
+  assert.equal(result.status, 0, JSON.stringify(response));
+  return response.data;
+}
+
+test('review triggers use distinct chats and intake resumes the pending packet', t => {
+  const root = fixture(t);
+  const events = [event('a'), event('b'), event('c'), event('d', { source: 'test' }), event('e', { outcome: 'unknown' })];
+  const due = review.evidence(root, events).due;
+  assert.deepEqual([due.newCalls, due.newThreads, due.reasons], [3, 3, ['recurring error']]);
+  const first = review.prepare(root, events);
+  const late = event('a', { at: new Date(Date.now() - 90000).toISOString() });
+  assert.equal(review.prepare(root, [...events, late]).id, first.id);
+  review.finish(root, first.id);
+  const second = review.prepare(root, [...events, late]);
+  assert.deepEqual(second.events.map(e => e.id), [late.id]);
+  review.finish(root, second.id);
+  assert.equal(review.prepare(root, [...events, late]), null);
+  assert.equal(review.prepare(root, events, { source: 'test' }).events[0].id, events[3].id);
+});
+
+test('frozen calls and their corrections survive raw log retention and reload through the CLI', t => {
+  const root = fixture(t);
+  setEnabled(root, true);
+  const trace = start(root, 'inspect');
+  trace.event.source = 'development';
+  trace.event.toolCallId = 'fixture-shell';
+  finish(trace, 0);
+  const prepared = invoke(root, 'prepare');
+  const packetId = prepared.packetId;
+  const burstId = prepared.report.bursts[0].id;
+  assert.equal(prepared.report.bursts[0].events, undefined);
+  fs.rmSync(path.join(root, '.gdli/traces/events'), { recursive: true });
+  const compact = invoke(root, 'report', '--packet', packetId);
+  assert.equal(compact.bursts[0].id, burstId);
+  const expanded = invoke(root, 'report', '--packet', packetId, '--expand', burstId);
+  assert.equal(expanded.bursts[0].events[0].id, trace.event.id);
+  const input = path.join(root, 'finding.json');
+  fs.writeFileSync(input, JSON.stringify({ packetId, burstIds: [burstId], claim: 'Observed one inspection.' }));
+  const { id } = invoke(root, 'record', '--file', input);
+  assert.throws(() => review.record(root, { packetId, burstIds: ['B-missing'], claim: 'bad reference' }));
+  invoke(root, 'correct', id, '--note', 'This was a baseline measurement.');
+  const finding = invoke(root, 'findings', id);
+  assert.equal(finding.claim, 'Observed one inspection.');
+  assert.equal(finding.revisions[0].kind, 'correction');
+  const summary = invoke(root, 'report', '--packet', packetId).findings[0];
+  assert.equal(summary.latest, 'correction');
+  assert.match(summary.update, /baseline/);
+  const html = fs.readFileSync(invoke(root, 'view', '--packet', packetId).path, 'utf8');
+  for (const term of [id, burstId, packetId, 'baseline measurement']) assert.ok(html.includes(term));
+  invoke(root, 'finish', packetId);
+  assert.equal(invoke(root, 'due').ready, false);
+});
+
+test('headless handoff survives interruption, references an outside experiment, and reopens on correction', t => {
+  const root = fixture(t);
+  const worktree = fixture(t);
+  setEnabled(worktree, true);
+  const observation = review.prepare(root, [event('original')]);
+  const initial = { packetId: observation.id, burstIds: [observation.bursts[0].id], claim: 'Attempt rejected.' };
+  const { id } = review.record(root, initial);
+  assert.equal(invoke(root, 'next').skill, 'gdli-review-evidence');
+  review.finish(root, observation.id);
+  assert.equal(invoke(root, 'next').skill, 'gdli-reconcile-improvements');
+  const sample = start(worktree, 'inspect');
+  sample.event.source = 'experiment';
+  finish(sample, 0);
+  const imported = invoke(root, 'prepare', '--source', 'experiment', '--from', worktree);
+  fs.rmSync(path.join(worktree, '.gdli'), { recursive: true });
+  const followUp = { packetId: imported.packetId, burstIds: [imported.report.bursts[0].id] };
+  review.record(root, { findingId: id, kind: 'experiment', note: 'Fresh instance succeeded.', ...followUp });
+  assert.equal(invoke(root, 'show', followUp.burstIds[0], '--packet', followUp.packetId).bursts[0].events[0].id, sample.event.id);
+  review.record(root, { findingId: id, kind: 'decision', note: 'Keep existing validation.' });
+  assert.equal(invoke(root, 'next').skill, 'gdli-check-improvement');
+  review.record(root, { findingId: id, kind: 'guardrail', verdict: 'keep', note: 'Confirmed with a fresh instance.' });
+  assert.equal(invoke(root, 'next').ready, false);
+  invoke(root, 'correct', id, '--note', 'Original was editor-only; recheck target.');
+  assert.equal(invoke(root, 'next').skill, 'gdli-reconcile-improvements');
+  assert.equal(invoke(root, 'report', '--source', 'test').findings.length, 0);
+});

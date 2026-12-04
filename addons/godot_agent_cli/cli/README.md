@@ -2,6 +2,51 @@
 
 Run these commands from the folder containing `project.godot`. If you installed the addon through Godot, you can use `node addons/godot_agent_cli/cli/bin/gdli.js` in place of `gdli`. For installation and plugin activation, see the [addon quickstart](../README.md).
 
+## Review GDLI usage
+
+Enable the recorder once in your project. Continue using ordinary commands, then open the report on demand. Each call records local metadata including the GDLI verb, target, outcome, duration, and the Codex thread and shell call identifiers when available.
+
+```sh
+gdli traces enable
+gdli inspect --editor
+gdli traces report
+gdli traces view
+```
+
+`view` prints the path of a standalone HTML report with expandable bursts and finding histories. The text and JSON reports draw from the same events. Start with the compact summary, then substitute the IDs it prints in the examples below.
+
+```sh
+gdli traces report --thread current
+gdli traces report --trends
+gdli traces report --focus P-id --json
+gdli traces show B-id,B-other --outcome error
+gdli traces show B-id --rows 20 --offset 20
+gdli traces report --expand B-id,B-other --collapse B-other
+gdli traces report --exclude B-id
+```
+
+A burst groups calls from the same shell invocation, then nearby activity in the same chat. It can include an entire test script. The default report shows development traffic. Set `GDLI_TRACE_SOURCE=test` on your test runner so all its child processes inherit the label. Use `experiment` for reproductions and `review` for maintenance runs. Select a source with `--source`. Weekly trends cover observed calls and identified chats. A missing chat ID remains unattributed.
+
+### Review an evidence packet
+
+1. A runner can check `gdli traces due --json` after a sprint, commit, or scheduled wake-up. Read `data.ready`. The default triggers are 30 new bursts across three identified chats, or a recurring error across three chats. Override the volume thresholds with `--min-bursts` and `--min-threads`. Use `--feature LABEL` to check for fresh evidence after a feature delivery. An explicit `prepare` can start a smaller pilot.
+2. Run `gdli traces prepare` to freeze new events and their burst membership. Repeating the command resumes the open packet. Use `gdli traces report --packet E-id` or `gdli traces show B-id --packet E-id` to revisit the same evidence after live logs rotate. The [investigation skill](../skills/gdli-review-evidence/SKILL.md) covers isolated experiments and importing their evidence before removing a worktree.
+3. Use `gdli traces record --file finding.json` to save a claim with its evidence. The input has `claim`, `packetId`, and one or more `burstIds`. A human can append a correction with `gdli traces correct F-id --note "reason"`. Open the full history with `gdli traces findings F-id` or regenerate `gdli traces view --packet E-id`. Finish examining a batch with `gdli traces finish E-id`, including when no change is justified.
+4. Use the [reconciliation skill](../skills/gdli-reconcile-improvements/SKILL.md) for a decision and the [independent review skill](../skills/gdli-check-improvement/SKILL.md) to check the candidate against a trusted base. `gdli traces health --base REF` measures changes in code, instructions, tests, dependencies and the maintainer standards. The reviewer records a keep, simplify or reject verdict and can revisit it after later development use.
+
+For headless runs, `gdli traces next --json` returns a single skill prompt when work is due. It also finds unfinished decisions and reviews after intake closes. A human correction reopens reconciliation. A runner can execute the following PowerShell from the project on each wake-up. Configure it for one run at a time per project. Each invocation starts a fresh agent for one stage and inherits your Codex configuration.
+
+```powershell
+$job = (gdli traces next --json | ConvertFrom-Json).data
+if ($job.ready) { $job.prompt | codex exec - }
+```
+
+### Storage and scope
+
+Capture is off until enabled. `gdli traces disable` stops future capture. `GDLI_TRACE=1` or `0` overrides the project preference for a process. The recorder stores metadata under `.gdli/traces/`; keep `.gdli/` local and ignored by version control. Live events have a 30-day window. Saved packets, findings and generated reports remain available until you remove them. Review traffic is excluded from capture for the `traces` commands themselves.
+
+The recorder sees invocations that enter the GDLI CLI. Script bodies, command arguments, chat text, and result payloads are outside the trace schema. GDLI's older `failures.log` is separate and can contain arguments and error messages. Treat free-text finding and experiment notes as project material. Custom command authorship and task success require evidence beyond call counts.
+
 ## Inspect a scene
 
 Open a scene in the Godot editor, then run:

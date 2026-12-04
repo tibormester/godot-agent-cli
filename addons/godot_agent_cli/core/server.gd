@@ -65,11 +65,14 @@ func _ready() -> void:
 		process_mode = Node.PROCESS_MODE_ALWAYS
 	# Built-ins + discovered plugins ALL register; the denylist config gates dispatch/list, so a
 	# disabled module can be toggled back on live without a restart.
+	registry.registration_origin = "builtin"
 	for name in MODULES:
 		var mod: RefCounted = load(MODULES[name]).new()
 		mod.register_into(self)
 		_modules.append(mod)
+	registry.registration_origin = "project"
 	_discover_plugins()
+	registry.registration_origin = ""
 	reload_config()
 
 	_server = TCPServer.new()
@@ -254,7 +257,7 @@ func _dispatch(c: Dictionary, id: String, cmd: String, params: Dictionary) -> vo
 		if not (tokens is Array):
 			_reply_err(c, id, "bad_params", "__gdli_run expects tokens:Array")
 			return
-		await _dispatch_tokens(c, id, tokens)
+		await _dispatch_tokens(c, id, tokens, params.get("trace", false) == true)
 		return
 	# Reserved control commands (not registry verbs, so they never show in `verbs`): editor run control
 	# that the client sends for `launch --in-editor` / `kill --in-editor`.
@@ -312,24 +315,34 @@ func _dispatch(c: Dictionary, id: String, cmd: String, params: Dictionary) -> vo
 			response["marked"] = mark_name
 	_send(c, response)
 
-func _reply_err(c: Dictionary, id: String, code: String, message: String) -> void:
-	_send(c, {"id": id, "ok": false, "err": {"code": code, "message": message}})
+func _reply_err(c: Dictionary, id: String, code: String, message: String, stage := "") -> void:
+	var error := {"code": code, "message": message}
+	if not stage.is_empty() and c.has("trace"):
+		error["stage"] = stage
+	_send(c, {"id": id, "ok": false, "err": error})
 
 func _send(c: Dictionary, response: Dictionary) -> void:
+	if c.has("trace"):
+		response["trace"] = c["trace"]
 	var peer: StreamPeerTCP = c["peer"]
 	if peer != null and peer.get_status() == StreamPeerTCP.STATUS_CONNECTED:
 		peer.put_data((JSON.stringify(response) + "\n").to_utf8_buffer())
 
-func _dispatch_tokens(c: Dictionary, id: String, tokens: Array) -> void:
+func _dispatch_tokens(c: Dictionary, id: String, tokens: Array, trace_requested := false) -> void:
+	if trace_requested:
+		# This dictionary belongs to one request, even when several handlers are awaiting frames.
+		c = {"peer": c["peer"], "trace": {"target": _mode()}}
 	var matched: Variant = _verb_from_tokens(tokens)
 	if Registry.is_err(matched):
-		_reply_err(c, id, str(matched.get("code", "bad_params")), str(matched.get("message", "")))
+		_reply_err(c, id, str(matched.get("code", "bad_params")), str(matched.get("message", "")), "lookup")
 		return
 	var e: Dictionary = registry.entry(str(matched["name"]))
+	if trace_requested:
+		c["trace"]["origin"] = e["origin"]
 	var meta: Dictionary = e["meta"]
 	var params: Variant = _params_from_tokens(meta.get("args", []), matched["rest"])
 	if Registry.is_err(params):
-		_reply_err(c, id, str(params.get("code", "bad_params")), str(params.get("message", "")))
+		_reply_err(c, id, str(params.get("code", "bad_params")), str(params.get("message", "")), "parse")
 		return
 	await _dispatch(c, id, str(matched["name"]), params)
 
