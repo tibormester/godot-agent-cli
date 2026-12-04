@@ -48,10 +48,12 @@ function preserve(root, workRoot, jobKey) {
       rows.set(event.id, event);
     }
   }
-  const metrics = {};
   // Include every surviving worktree event, even if a job outlived live-report retention.
-  for (const event of readIndexedEvents(workRoot, '', {source:'experiment', metrics, reindex:true})) rows.set(event.id, event);
-  if (metrics.eventsSkipped || metrics.readErrors) throw new Error('Unreadable experiment calls or metadata in ' + workRoot);
+  for (const observedRoot of Array.isArray(workRoot) ? workRoot : [workRoot]) {
+    const metrics = {};
+    for (const event of readIndexedEvents(observedRoot, '', {source:'experiment', metrics, reindex:true})) rows.set(event.id, event);
+    if (metrics.eventsSkipped || metrics.readErrors) throw new Error('Unreadable experiment calls or metadata in ' + observedRoot);
+  }
   if (!rows.size) return null;
   const events = [...rows.values()].sort((a,b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
   const {bursts} = prepareBursts(events, {source:'experiment'});
@@ -60,7 +62,6 @@ function preserve(root, workRoot, jobKey) {
   // Content addressing also covers interrupted starts that later finish and
   // renewed evaluator runs under the same durable job key.
   const hash = createHash('sha256').update(JSON.stringify([jobKey, events, groups])).digest('hex');
-  if (metrics.eventsSkipped) throw new Error('Unreadable experiment arguments in ' + workRoot);
   const id = 'E-' + [hash.slice(0,8), hash.slice(8,12), hash.slice(12,16), hash.slice(16,20), hash.slice(20,32)].join('-');
   if (previous?.id === id && archive.isFinished(root, previous)) return references(previous);
   const packet = {schema:1, id, at:new Date().toISOString(), source:'experiment', evolutionJob:jobKey,

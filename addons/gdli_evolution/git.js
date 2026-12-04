@@ -19,6 +19,39 @@ function projectChanges(cwd) {
   return git(cwd, 'status', '--porcelain', '--', '.', ':(exclude).gdli', ':(exclude).godot');
 }
 
+function candidateDiff(root, base, candidate) {
+  if (![base, candidate].every(revision => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision))) throw new Error('Supply full candidate and base revisions');
+  if (!isAncestor(root, base, candidate)) throw new Error('Candidate does not descend from its baseline');
+  const prefix = git(root, 'rev-parse', '--show-prefix');
+  const records = git(root, 'diff', '--raw', '-z', '--no-abbrev', '--no-renames', '--no-ext-diff', '--no-textconv', base, candidate).split('\0');
+  const changes = [];
+  for (let i = 0; i < records.length && records[i]; i += 2) {
+    const header = /^:(\d{6}) (\d{6}) [a-f0-9]+ [a-f0-9]+ ([A-Z])$/.exec(records[i]);
+    const file = records[i + 1];
+    if (!header || !file || !file.startsWith(prefix)) throw new Error('Candidate includes changes outside the installed project');
+    const relative = file.slice(prefix.length);
+    if (!relative || /^(?:\.gdli|\.godot)(?:\/|$)/.test(relative)) throw new Error('Candidate includes local runtime state');
+    changes.push({path:relative, status:header[3], mode:header[2] === '000000' ? header[1] : header[2]});
+  }
+  return changes;
+}
+
+function checkerChanges(cwd, candidate) {
+  if (head(cwd) !== candidate || git(cwd, 'diff', '--name-only', candidate, '--', '.')) return true;
+  // Include ignored files: a helper hidden by .gitignore can affect tests too.
+  const untracked = git(cwd, 'ls-files', '--others', '-z', '--', '.').split('\0').filter(Boolean);
+  const source = /\.(?:gd|gdshader|js|cjs|mjs|ts|tsx|py|ps1|sh|bat|cmd|exe|dll|so|dylib|wasm)$/i;
+  function generated(file) {
+    if (source.test(file)) return false;
+    if (/^\.godot\//.test(file) || /^\.gdli\/(?:traces\/|\.gdignore$)/.test(file)) return true;
+    if (!file.startsWith('.gdli/')) return false;
+    const relative=file.slice(6).replace(/^sessions\/[a-z0-9][a-z0-9_-]{0,47}\//,'');
+    return /^(?:failures\.log|session\.pending(?:\.[a-f0-9-]{36})?|timing\.json|(?:editor|game)(?:\.(?:pid|port)|-[a-f0-9-]{36}\.port|\.timing\.json(?:\.tmp)?|\.owner\.json(?:\.[a-f0-9-]{36}\.tmp)?)|launch-(?:editor|game)\.log)$/.test(relative) ||
+      /^(?:editor|game)\.locks\/\d+-[a-f0-9-]{36}\.lock(?:\.tmp)?$/.test(relative);
+  }
+  return untracked.some(file => !generated(file));
+}
+
 function checkout(root, name, revision) {
   if (!/^[A-Za-z0-9-]+$/.test(name) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision)) throw new Error('Invalid worktree identity');
   const folder = path.join(root, '.gdli', 'evolution', 'worktrees');
@@ -45,11 +78,7 @@ function pinCandidate(root, work, base, name) {
   const candidate = head(work.cwd);
   if (candidate === base) throw new Error('The proposed improvement contains no change.');
   if (!isAncestor(work.tree, base, candidate)) throw new Error('Candidate no longer descends from its assigned baseline.');
-  const files = git(work.tree, 'diff', '--no-renames', '--name-only', '-z', base, candidate).split('\0').filter(Boolean);
-  if (!files.length || files.some(file => !file.startsWith(work.prefix) ||
-      /^(?:\.gdli|\.godot)(?:\/|$)/.test(file.slice(work.prefix.length)))) {
-    throw new Error('Candidate includes changes outside the installed project or inside its local runtime state.');
-  }
+  if (!candidateDiff(root, base, candidate).length) throw new Error('The proposed improvement contains no project change.');
   git(root, 'update-ref', 'refs/gdli-evolution/' + name, candidate);
   return candidate;
 }
@@ -61,4 +90,4 @@ function release(root, work) {
   git(root, 'worktree', 'remove', '--force', target);
 }
 
-module.exports = {git, head, branch, isAncestor, projectChanges, checkout, pinCandidate, release};
+module.exports = {git, head, branch, isAncestor, projectChanges, candidateDiff, checkerChanges, checkout, pinCandidate, release};

@@ -71,3 +71,13 @@ test('health distinguishes a clean measured checkout from incomplete or absent d
   assert.equal(checkHealth(project).status, 'unavailable');
   assert.equal(checkHealth(path.join(project, 'missing')).status, 'unavailable');
 });
+
+test('health measures Evolution runtime changes and requires delivery review', t => {
+  const {project,write}=fixture(t);
+  write('addons/gdli_evolution/worker.js','one\ntwo\n');
+  const result=checkHealth(project);
+  assert.equal(result.status,'review');
+  assert.equal(result.groups.runtime.files,1);
+  assert.equal(result.groups.runtime.added,2);
+  assert.ok(result.notes.some(note=>/Evolution.*approval/.test(note)));
+});

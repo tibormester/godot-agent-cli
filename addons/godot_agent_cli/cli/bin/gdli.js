@@ -432,7 +432,10 @@ async function main() {
   if (head === 'status') {
     note('local', 'both');
     const r = await launch.status(rest[1]);
-    fmt.printLine(r.line, opts.json, { game: r.game, editor: r.editor, session: r.session });
+    const evolution = require('../src/trace-dashboard-evolution').statusSummary(projectRoot(rest[1]));
+    if (evolution.pendingCount) r.line += `\nEvolution: ${evolution.pendingCount} ${evolution.pendingCount === 1 ? 'proposal' : 'proposals'} awaiting approval. Run gdli traces dashboard and open Evolution to review the exact diff, then approve or reject.\nCLI: gdli-evolve status; gdli-evolve approve F-ID --revision N --candidate SHA --note "review note"`;
+    if (evolution.warnings.length) r.line += '\nEvolution history needs attention: ' + evolution.warnings.join(' · ');
+    fmt.printLine(r.line, opts.json, { game: r.game, editor: r.editor, session: r.session, evolution });
     return 0;
   }
   if (head === 'check') return handleCheck(opts);

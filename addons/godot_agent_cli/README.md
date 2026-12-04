@@ -42,4 +42,4 @@ GDLI records command metadata locally by default. After a gameplay command, run 
 
 Use **Overview** to find failed calls, **Bursts** to inspect related commands, and **Reviews** to follow findings back to their evidence. To freeze evidence yourself, run `gdli traces prepare` in a second terminal. Argument values are opt-in. [Harness setup and tracing guide](cli/docs/TRACING.md)
 
-When enabled, Evolution uses this evidence to prompt agents to improve the project and check the results against future use. Its CLI exposes prediction status and attempt history. Follow the [Evolution quick start and walkthrough](../gdli_evolution/README.md) to turn on automatic improvements.
+When enabled, Evolution investigates this evidence and proposes improvements. In-scope changes with grounded acceptance evidence can land automatically; other candidates wait for your approval. `gdli status` warns about waiting proposals. The dashboard's **Evolution** page shows candidate diffs, approval controls, and the history of delivered changes with commit links. Follow the [Evolution quick start and walkthrough](../gdli_evolution/README.md) for scope, limits and monitoring behavior.

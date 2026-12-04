@@ -12,10 +12,10 @@ function projectRoot(start) {
   }
   return dir;
 }
-const usage = 'gdli-evolve tick | status [F-ID] | history F-ID | open F-ID | reopen F-ID --revision N --note TEXT. Commands accept --project DIR.';
+const usage = 'gdli-evolve tick | status [F-ID] | history F-ID | open F-ID | reopen F-ID --revision N --note TEXT | retry F-ID --revision N --note TEXT | retry E-PACKET-ID --note TEXT | approve F-ID --revision N --candidate SHA --note TEXT | reject F-ID --revision N --candidate SHA --note TEXT | stop | resume. Commands accept --project DIR.';
 async function main(args) {
   const {positionals, values} = parseArgs({args, allowPositionals:true, options:{
-    project:{type:'string'}, revision:{type:'string'}, note:{type:'string'}, help:{type:'boolean'}, json:{type:'boolean'}
+    project:{type:'string'}, revision:{type:'string'}, candidate:{type:'string'}, note:{type:'string'}, help:{type:'boolean'}, json:{type:'boolean'}
   }});
   const [command = 'status', id] = positionals;
   if (command === 'help' || values.help) return {usage};
@@ -28,19 +28,54 @@ async function main(args) {
   }
   const lifecycle = require(path.join(installed, 'lifecycle.js'));
   const worker = require(path.join(installed, 'worker.js'));
+  const controls = require(path.join(installed, 'controls.js'));
   const read = name => {
     const file = path.join(worker.folder(root), name);
     return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
   };
   if (command === 'tick' && !id) return worker.tick(root);
-  if (command === 'status') return id ? lifecycle.get(root, id) :
-    {findings:lifecycle.list(root), cadence:require(path.join(installed,'scheduler.js')).cadenceStatus(root),
+  if (command === 'stop' && !id) return controls.stop(root);
+  if (command === 'resume' && !id) return controls.resume(root);
+  if (command === 'status' && id) return lifecycle.get(root,id);
+  if (command === 'status') {
+    const findings = lifecycle.list(root);
+    const pending = findings.filter(item=>item.status==='awaiting-approval').map(item=>{
+      const attempt=item.attempts.at(-1);
+      return {findingId:item.id,revision:item.revision,baseRevision:attempt.baseRevision,candidateRevision:attempt.candidateRevision,
+        reasons:attempt.delivery?.reasons || ['Legacy candidate needs a host delivery review'],
+        approveCommand:'gdli-evolve approve ' + item.id + ' --revision ' + item.revision + ' --candidate ' + attempt.candidateRevision + ' --note "review reason"'};
+    });
+    const delivered = findings.flatMap(item=>item.attempts.filter(attempt=>attempt.landedAt).map(attempt=>({findingId:item.id,
+      attempt:attempt.number,commit:attempt.projectRevision,baseRevision:attempt.baseRevision,landedAt:attempt.landedAt,status:attempt.status})));
+    const jobs=path.join(worker.folder(root),'jobs');
+    const operationalBlockers=fs.existsSync(jobs) ? fs.readdirSync(jobs,{withFileTypes:true}).filter(entry=>entry.isDirectory()).flatMap(entry=>{
+      const file=path.join(jobs,entry.name,'retry.json');
+      if (!fs.existsSync(file)) return [];
+      const record=JSON.parse(fs.readFileSync(file,'utf8'));
+      return record.exhausted ? [{jobId:entry.name,...record}] : [];
+    }) : [];
+    return {findings,pendingCount:pending.length,pending,delivered,operationalBlockers,
+      warnings:[...(pending.length ? ['Evolution proposals are waiting for explicit approval'] : []),
+        ...operationalBlockers.map(item=>item.jobId+': operational retries exhausted'),
+        ...findings.filter(item=>['escalated','evaluation-error','drifted'].includes(item.status)).map(item=>item.id + ': ' + item.status)],
+      cadence:require(path.join(installed,'scheduler.js')).cadenceStatus(root),
+      controls:controls.snapshot(root), running:controls.running(root),
+      budget:{limits:require(path.join(installed,'budgets.js')).limits(root),usage:require(path.join(installed,'budgets.js')).usage(root)},
+      deliveryPolicy:require(path.join(installed,'policy.js')).readPolicy(root),
       lastRun:read('last-run.json'), alerts:read('alerts.json') || []};
+  }
   if (command === 'history' && id) return lifecycle.history(root, id);
-  if (command === 'open' && id) return lifecycle.open(root, id, {maxAttempts:read('config.json')?.maxAttempts ?? 3});
+  if (command === 'open' && id) {
+    const config=read('config.json') || {};
+    return lifecycle.open(root,id,{maxAttempts:config.maxAttempts ?? 3,maxTotalAttempts:config.maxTotalAttempts,...config.monitoring});
+  }
   if (command === 'reopen' && id && /^\d+$/.test(values.revision || '')) {
     return lifecycle.apply(root, id, Number(values.revision), {kind:'reopen', note:values.note});
   }
+  if (['approve','reject'].includes(command) && id && /^\d+$/.test(values.revision || '') && values.candidate) {
+    return worker[command](root,id,{revision:Number(values.revision),candidate:values.candidate,note:values.note});
+  }
+  if (command==='retry' && id && (/^E-[a-f0-9-]{36}$/.test(id) || /^\d+$/.test(values.revision || ''))) return worker.retry(root,id,{revision:values.revision===undefined ? undefined : Number(values.revision),note:values.note});
   throw new Error(usage);
 }
 if (require.main === module) main(process.argv.slice(2)).then(

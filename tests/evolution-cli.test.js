@@ -44,6 +44,10 @@ test('the installed improvement plugin lands candidates, measures ordinary use, 
     const subject = ${JSON.stringify(subject)};
     let result;
     switch (job.stage) {
+      case 'acceptance':
+        result = {acceptance:{kind:'custom',objective:'Clarify the game inspect target.',checks:[{id:'inspect-help',template:'custom',
+          command:{tool:'gdli',args:['inspect'],timeoutMs:1000},assertion:{rubric:'The inspect help clearly names the game target.'},baselineExpected:'fail',candidateExpected:'pass'}]}};
+        break;
       case 'investigate':
         result = {findings:[{claim:'Improve inspect for the game target.',burstIds:[job.packet.bursts[0].id]}]};
         break;
@@ -62,7 +66,8 @@ test('the installed improvement plugin lands candidates, measures ordinary use, 
   `);
   const config = path.join(project, '.gdli/evolution/config.json');
   fs.mkdirSync(path.dirname(config), {recursive:true});
-  fs.writeFileSync(config, JSON.stringify({runner:{command:process.execPath,args:[runner]},maxAttempts:2,minBursts:3,minThreads:3}));
+  fs.writeFileSync(config, JSON.stringify({runner:{command:process.execPath,args:[runner]},maxAttempts:2,minBursts:3,minThreads:3,
+    monitoring:{confirmFailures:2,confirmationCooldownMs:0}}));
   const cli = (...args) => JSON.parse(run(process.execPath, ['addons/gdli_evolution/cli.js', ...args]));
   const tick = () => cli('tick');
   function use(projectRevision, outcome, overrides = {}) {
@@ -76,7 +81,7 @@ test('the installed improvement plugin lands candidates, measures ordinary use, 
   }
   for (const threadId of ['chat-one','chat-two','chat-three']) use(baseline, 'error', {threadId});
   assert.equal(tick().job, 'investigate');
-  const proposal = tick();
+  const proposal = until('propose');
   assert.equal(proposal.job, 'propose');
   const id = proposal.findingId;
   assert.equal(git('rev-parse', 'HEAD'), baseline);
@@ -84,17 +89,22 @@ test('the installed improvement plugin lands candidates, measures ordinary use, 
   function checkAndLand(simulateInterruption = false) {
     const checked = tick();
     assert.equal(checked.job, 'check');
+    assert.equal(checked.state.status,'awaiting-approval');
+    const attempt=checked.state.attempts.at(-1);
     if (simulateInterruption) {
       const active = path.join(project, subject);
       fs.appendFileSync(active, 'Uncommitted game edit.\n');
-      assert.equal(tick().job, 'waiting');
+      const approval=cli('approve',id,'--revision',String(checked.state.revision),'--candidate',attempt.candidateRevision,'--note','Reviewed exact project command help change.');
+      assert.equal(approval.job,'waiting');
       assert.equal(git('rev-parse', 'HEAD'), baseline);
       assert.match(fs.readFileSync(active, 'utf8'), /Uncommitted game edit/);
       git('restore', '--', subject);
-      // Identical to a worker exiting after fast-forwarding and before writing the landed receipt.
+      // A separately completed exact approved delivery is safely recognized.
       git('merge', '--ff-only', '--no-edit', checked.state.attempts.at(-1).candidateRevision);
+      assert.equal(tick().job,'land');
+    } else {
+      assert.equal(cli('approve',id,'--revision',String(checked.state.revision),'--candidate',attempt.candidateRevision,'--note','Reviewed exact project command help change.').job,'land');
     }
-    assert.equal(tick().job, 'land');
     assert.equal(git('status', '--porcelain'), '');
     return git('rev-parse', 'HEAD');
   }
@@ -110,15 +120,16 @@ test('the installed improvement plugin lands candidates, measures ordinary use, 
   assert.equal(state.progress.samples, 1);
   tick();
   assert.equal(cli('status', id).progress.samples, 1);
-  // A later project commit that keeps the installed change is eligible as well.
-  git('commit', '--allow-empty', '-qm', 'Continue game development');
-  const descendant = git('rev-parse', 'HEAD');
-  use(descendant, 'ok');
+  use(candidate, 'ok');
   tick();
-  assert.equal(cli('status', id).status, 'satisfied');
-  use(descendant, 'error');
-  use(descendant, 'error');
-  // The worker may dispatch a proposal in the same tick that observes the regression.
+  assert.equal(cli('status', id).status, 'target-met');
+  use(candidate, 'error');
+  use(candidate, 'error');
+  tick();
+  assert.equal(cli('status',id).status,'suspected-regression');
+  use(candidate,'error');
+  use(candidate,'error');
+  // Two independent failed windows reopen the same bounded finding.
   function until(stage) {
     for (let n = 0; n < 3; n++) {
       const result = tick();
@@ -126,20 +137,24 @@ test('the installed improvement plugin lands candidates, measures ordinary use, 
     }
     assert.fail('Expected ' + stage);
   }
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 1; attempt++) {
     assert.equal(until('propose').findingId, id);
     const next = checkAndLand();
     use(next, 'error');
     use(next, 'error');
+    tick();
+    assert.equal(cli('status',id).status,'suspected-regression');
+    use(next,'error');
+    use(next,'error');
   }
   tick();
   state = cli('status', id);
   assert.equal(state.status, 'escalated');
-  assert.equal(state.attempts.length, 3);
+  assert.equal(state.attempts.length, 2);
   assert.equal(state.attempts[0].verifications[0].passed, true);
   assert.equal(state.attempts[0].verifications[1].passed, false);
-  assert.equal(state.attempts[2].verifications[0].passed, false);
-  assert.equal(git('rev-list', '--count', baseline + '..HEAD'), '4');
+  assert.equal(state.attempts[1].verifications[0].passed, false);
+  assert.equal(git('rev-list', '--count', baseline + '..HEAD'), '2');
   for (const threadId of ['new-one', 'new-two', 'new-three']) use(git('rev-parse','HEAD'), 'error', {threadId});
   const followup = tick();
   assert.equal(followup.job, 'investigate');

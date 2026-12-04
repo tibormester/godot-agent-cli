@@ -39,8 +39,10 @@ test('static gate, independent qualitative judgment, and interrupted retries sha
     script:"const selected = events.find(e => e.verb === 'select'); return selected ? {outcome:'pass',rationale:'Selection observed',eventIds:[selected.id]} : {outcome:'insufficient',rationale:'Waiting for selection'};",
     rubric:'Did selection follow inspection in the same session?'};
   state = lifecycle.apply(root,id,state.revision,{kind:'propose',note:'Improve selection.',baseRevision:base,
-    candidateRevision:landed,prediction});
+    candidateRevision:landed,prediction,delivery:{schema:1,mode:'approval',policyHash:'c'.repeat(64),acceptanceHash:null,evaluationHash:null,
+      baseRevision:base,candidateRevision:landed,reasons:['Explicit fixture review'],files:[]}});
   state = lifecycle.apply(root,id,state.revision,{kind:'verdict',verdict:'keep',note:'Checked selection.'});
+  state = lifecycle.apply(root,id,state.revision,{kind:'approve',...state.attempts[0].delivery,note:'Reviewed fixture manually.'});
   state = lifecycle.land(root,id,state.revision,() => landed);
   const start = Date.parse(state.attempts[0].landedAt);
   function log(verb, offset) {

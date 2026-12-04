@@ -7,6 +7,7 @@ const {resolveAlias} = require('../godot_agent_cli/cli/src/trace-alias');
 const {withFindingLock} = require('../godot_agent_cli/cli/src/trace-finding-lock');
 const {SHA, fullRevision, validatePrediction, comparable, chronological, classify, summarize, baseline} = require('./predictions');
 const flexible = require('./flexible-prediction');
+const acceptance = require('./acceptance');
 
 const ID = /^F-[a-f0-9-]{36}$/;
 const store = root => path.join(root, '.gdli', 'evolution', 'findings');
@@ -50,12 +51,42 @@ function append(root, id, revision, entry) {
 
 function stale() { return Object.assign(new Error('Stale finding revision. Reload the finding and retry.'), {code:'STALE_REVISION'}); }
 function retryStatus(state) {
-  return state.attempts.filter(a => a.cycle === state.cycle).length >= state.maxAttempts ? 'escalated' : 'open';
+  return state.attempts.length >= state.maxTotalAttempts ||
+    state.attempts.filter(a => a.cycle === state.cycle).length >= state.maxAttempts ? 'escalated' : 'open';
 }
 
 function recordVerification(state, attempt, result) {
   attempt.verifications.push(result);
   if (result.outcome === 'insufficient') return;
+  if (result.monitoringPolicy === 1) {
+    if (result.outcome === 'checker-error') {
+      attempt.status = state.status = 'evaluation-error';
+      return;
+    }
+    if (result.passed) {
+      attempt.failedWindows = 0;
+      delete attempt.firstFailureAt;
+      attempt.status = state.status = result.metric ? 'target-met' : 'satisfied';
+      attempt.benefit = result.assessment || 'observational-only';
+      return;
+    }
+    const at = Date.parse(result.through || result.observedAt);
+    if (!attempt.failedWindows) {
+      attempt.failedWindows = 1;
+      attempt.firstFailureAt = Number.isFinite(at) ? at : 0;
+    } else if (Number.isFinite(at) && at - attempt.firstFailureAt >= state.monitoring.confirmationCooldownMs) {
+      attempt.failedWindows++;
+    }
+    if (attempt.failedWindows < state.monitoring.confirmFailures) {
+      attempt.status = state.status = 'suspected-regression';
+    } else {
+      attempt.status = 'confirmed-regression';
+      state.status = retryStatus(state);
+    }
+    return;
+  }
+  // Preserve recorded interpretations in older journals. New observations use
+  // the explicit monitoring policy above even for an older delivered attempt.
   if (result.passed) {
     attempt.status = state.status = 'satisfied';
   } else if (state.status === 'satisfied') {
@@ -75,7 +106,9 @@ function replay(entries) {
   const first = entries[0];
   if (first.kind !== 'opened') throw new Error('Evolution journal is missing its opening record');
   const state = {id:first.id, claim:first.claim, packetId:first.packetId, burstIds:first.burstIds,
-    maxAttempts:first.maxAttempts, traceRevision:first.traceRevision, status:first.status, cycle:1, revision:0, attempts:[]};
+    maxAttempts:first.maxAttempts, maxTotalAttempts:first.maxTotalAttempts || first.maxAttempts * 3,
+    monitoring:first.monitoring || {confirmFailures:2,confirmationCooldownMs:60000},
+    traceRevision:first.traceRevision, status:first.status, cycle:1, revision:0, attempts:[]};
   const seen = new Set(), prior = new Map();
   let window;
   for (const e of entries.slice(1)) {
@@ -89,6 +122,8 @@ function replay(entries) {
         state.attempts.push({number:state.attempts.length + 1, cycle:state.cycle, status:'proposed',
           baseRevision:e.baseRevision, candidateRevision:e.candidateRevision, ...(e.branch && {branch:e.branch}),
           ...(e.experiment && {proposalExperiment:e.experiment}),
+          ...(e.acceptance && {acceptance:e.acceptance}),
+          ...(e.delivery && {delivery:e.delivery}),
           prediction:e.prediction, baseline:e.baseline, note:e.note, proposedAt:e.at, verifications:[]});
         state.status = 'proposed';
         delete state.progress;
@@ -97,8 +132,35 @@ function replay(entries) {
         attempt.verdict = e.verdict;
         attempt.reviewNote = e.note;
         if (e.experiment) attempt.reviewExperiment = e.experiment;
-        attempt.status = e.verdict === 'keep' ? 'approved' : e.verdict;
-        state.status = e.verdict === 'keep' ? 'approved' : retryStatus(state);
+        if (e.baselineExperiment) attempt.baselineExperiment = e.baselineExperiment;
+        if (e.delivery) attempt.delivery = e.delivery;
+        if (e.evaluation) attempt.evaluation = e.evaluation;
+        if (e.verdict === 'keep') {
+          const automatic = attempt.delivery?.mode === 'automatic' && attempt.delivery.acceptanceHash === attempt.acceptance?.hash &&
+            attempt.delivery.evaluationHash === attempt.evaluation?.hash && attempt.evaluation?.grounded === true && attempt.acceptance?.kind === 'trusted-replay';
+          attempt.status = state.status = automatic ? 'approved' : 'awaiting-approval';
+        } else {
+          attempt.status = e.verdict;
+          state.status = retryStatus(state);
+        }
+        break;
+      case 'review-delivery':
+        attempt.delivery = e.delivery;
+        delete attempt.approval;
+        attempt.status = state.status = 'awaiting-approval';
+        break;
+      case 'approve':
+        attempt.approval = {at:e.at,revision:e.revision,...e.binding,note:e.note};
+        attempt.status = state.status = 'approved';
+        break;
+      case 'reject-delivery':
+        attempt.rejection = {at:e.at,revision:e.revision,...e.binding,note:e.note};
+        attempt.status = state.status = 'rejected-delivery';
+        break;
+      case 'drift':
+        attempt.status = state.status = 'drifted';
+        attempt.drift = {at:e.at,observedRevision:e.observedRevision,eventId:e.eventId,note:e.note};
+        delete state.progress;
         break;
       case 'landingIntent':
         attempt.landingIntent = e.at;
@@ -123,7 +185,7 @@ function replay(entries) {
         recordVerification(state, attempt, e.result);
         if (e.result.outcome !== 'insufficient') window.start = e.result.end;
         window.next = e.result.end + attempt.prediction.minSamples;
-        if (!['watching','satisfied'].includes(state.status)) delete state.progress;
+        if (!['watching','satisfied','target-met','suspected-regression'].includes(state.status)) delete state.progress;
         break;
       case 'evidence':
         for (const sample of e.samples) {
@@ -132,7 +194,7 @@ function replay(entries) {
           if (sample.scope && (!previous || chronological(previous, sample) < 0)) prior.set(sample.scope, sample);
         }
         for (const verification of e.verifications) recordVerification(state, attempt, verification);
-        if (['watching','satisfied'].includes(state.status)) state.progress = e.progress;
+        if (['watching','satisfied','target-met','suspected-regression'].includes(state.status)) state.progress = e.progress;
         else delete state.progress;
         break;
       case 'decision':
@@ -140,11 +202,20 @@ function replay(entries) {
         if (e.mergeInto) state.mergeInto = e.mergeInto;
         state.decision = {disposition:e.disposition, note:e.note, ...(e.experiment && {experiment:e.experiment})};
         break;
+      case 'operational-retry':
+        // Audit the explicit retry without changing evidence, delivery authority,
+        // acceptance criteria, pending judgment identity or attempt budgets.
+        break;
       case 'correction':
       case 'reopen':
         if (e.traceRevision !== undefined) state.traceRevision = e.traceRevision;
-        if (state.status === 'satisfied' || e.kind === 'reopen') state.cycle++;
-        if (attempt && ['proposed','approved','watching','satisfied'].includes(state.status)) attempt.status = 'superseded';
+        // A maintainer correction changes the claim, so it needs newly frozen
+        // criteria. Automatic rebases carry no traceRevision and retain them.
+        if (e.kind === 'reopen' || e.traceRevision !== undefined) {
+          state.cycle++;
+          if (e.kind === 'reopen' && e.maxTotalAttempts) state.maxTotalAttempts = e.maxTotalAttempts;
+        }
+        if (attempt && ['proposed','approved','awaiting-approval','watching','satisfied','target-met','suspected-regression','drifted','evaluation-error'].includes(state.status)) attempt.status = 'superseded';
         state.status = retryStatus(state);
         delete state.progress;
         delete state.pendingJudgment;
@@ -154,7 +225,7 @@ function replay(entries) {
       default: throw new Error('Unknown evolution entry ' + e.kind);
     }
   }
-  if (window && ['watching','satisfied'].includes(state.status)) {
+  if (window && ['watching','satisfied','target-met','suspected-regression'].includes(state.status)) {
     state.progress = {samples:Math.min(window.rows.length - window.start, state.attempts.at(-1).prediction.maxEvents),
       needed:Math.max(0, window.next - window.rows.length), collected:window.rows.length};
   }
@@ -168,13 +239,17 @@ function initialStatus(finding) {
   return 'open';
 }
 
-function open(root, id, {maxAttempts = 3} = {}) {
+function open(root, id, {maxAttempts = 3, maxTotalAttempts = maxAttempts * 3, confirmFailures = 2, confirmationCooldownMs = 60000} = {}) {
   id = claim(root, id).id;
   if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1) throw new Error('maxAttempts must be a positive integer');
+  if (!Number.isSafeInteger(maxTotalAttempts) || maxTotalAttempts < maxAttempts ||
+      !Number.isSafeInteger(confirmFailures) || confirmFailures < 2 || confirmFailures > 10 ||
+      !Number.isSafeInteger(confirmationCooldownMs) || confirmationCooldownMs < 0 || confirmationCooldownMs > 86400000) throw new Error('Invalid evolution monitoring limits');
   return withFindingLock(root, id, () => {
     const finding = claim(root, id);
     if (!history(root, id).length) append(root, id, 0, {kind:'opened', id,
-      claim:finding.claim, packetId:finding.packetId, burstIds:finding.burstIds, maxAttempts,
+      claim:finding.claim, packetId:finding.packetId, burstIds:finding.burstIds, maxAttempts, maxTotalAttempts,
+      monitoring:{confirmFailures,confirmationCooldownMs},
       traceRevision:finding.nextRevision - 1, status:initialStatus(finding)});
     return sync(root, id, finding).state;
   });
@@ -192,7 +267,7 @@ function sync(root, id, finding = claim(root, id)) {
   const entries = history(root, id);
   let view = replay(entries);
   const latest = view.state.attempts.at(-1);
-  if (view.state.status === 'approved' && latest.landingIntent && landedOnBranch(root, latest)) {
+  if (['approved','awaiting-approval'].includes(view.state.status) && latest.landingIntent && landedOnBranch(root, latest)) {
     entries.push(append(root, id, entries.length, {kind:'land', projectRevision:latest.candidateRevision, landedAt:latest.landingIntent}));
     view = replay(entries);
   }
@@ -265,6 +340,28 @@ function experiment(root, citation) {
   return {experiment:{packetId:packet.id, burstIds}};
 }
 
+function delivery(input, attempt, evaluation = attempt.evaluation) {
+  if (input === undefined) return undefined;
+  if (!input || input.schema !== 1 || !['automatic','approval'].includes(input.mode) ||
+      !/^[a-f0-9]{64}$/.test(input.policyHash || '') || input.baseRevision !== attempt.baseRevision ||
+      input.candidateRevision !== attempt.candidateRevision || (input.acceptanceHash ?? null) !== (attempt.acceptance?.hash || null) ||
+      (input.evaluationHash ?? null) !== (evaluation?.hash || null) || !Array.isArray(input.reasons) ||
+      input.reasons.some(r => typeof r !== 'string' || r.length > 8000) || !Array.isArray(input.files)) {
+    throw new Error('Delivery classification must bind the exact candidate, policy, acceptance and evaluation');
+  }
+  return JSON.parse(JSON.stringify({...input,acceptanceHash:input.acceptanceHash ?? null,evaluationHash:input.evaluationHash ?? null}));
+}
+function bindingFor(attempt) {
+  if (!attempt.delivery) throw new Error('Legacy candidate needs a fresh host delivery review before approval');
+  return {baseRevision:attempt.baseRevision,candidateRevision:attempt.candidateRevision,policyHash:attempt.delivery.policyHash,
+    acceptanceHash:attempt.delivery.acceptanceHash,evaluationHash:attempt.delivery.evaluationHash};
+}
+function boundAction(attempt,action) {
+  const binding = bindingFor(attempt), supplied = action.binding || action;
+  if (Object.keys(binding).some(k => supplied[k] !== binding[k])) throw new Error('Approval is stale: candidate, policy, acceptance or evaluation changed');
+  return binding;
+}
+
 function change(root, state, action) {
   if (!action || typeof action !== 'object') throw new Error('Supply an evolution action');
   if (action.kind === 'judge') {
@@ -273,6 +370,7 @@ function change(root, state, action) {
     const result = flexible.judgment(action,request.events);
     return {kind:'judgment', attempt:request.attempt, result:{...result, window:request.window, from:request.from, end:request.end,
       samples:request.events.length, passed:result.outcome === 'insufficient' ? null : result.outcome === 'pass',
+      monitoringPolicy:1, observedAt:request.events.at(-1)?.at,
       evaluator:flexible.evaluator, method:'agent', reviewer:text(action.reviewer || 'agent','reviewer'),
       ...(request.staticResult && {staticResult:request.staticResult})}};
   }
@@ -287,7 +385,13 @@ function change(root, state, action) {
       if (branch !== undefined && (typeof branch !== 'string' || !branch.startsWith('refs/heads/') ||
           spawnSync('git', ['check-ref-format',branch], {cwd:root, windowsHide:true}).status !== 0)) throw new Error('Invalid candidate branch');
       const prediction = validatePrediction(action.prediction);
+      const frozen = action.acceptance ? acceptance.contract(action.acceptance) : null;
+      if (frozen && (frozen.findingId !== state.id || frozen.cycle !== state.cycle ||
+          acceptance.load(root,state)?.hash !== frozen.hash)) throw new Error('Proposal must use the host-frozen acceptance for this finding cycle');
+      const proposed = {baseRevision,candidateRevision,...(frozen && {acceptance:frozen})};
+      const classified = delivery(action.delivery,proposed);
       return {kind:'propose', disposition:'accept', note, baseRevision, candidateRevision, ...(branch && {branch}), prediction,
+        ...(frozen && {acceptance:frozen}), ...(classified && {delivery:classified}),
         baseline:comparison(root, state, prediction, baseRevision), ...experiment(root, action.experiment)};
     }
     case 'decision': {
@@ -300,13 +404,37 @@ function change(root, state, action) {
       }
       return decision;
     }
-    case 'verdict':
+    case 'verdict': {
       expectStatus(state, ['proposed']);
       if (!['keep','simplify','reject'].includes(action.verdict)) throw new Error('Choose keep, simplify or reject');
-      return {kind:'verdict', verdict:action.verdict, note, ...experiment(root, action.experiment)};
+      const attempt = state.attempts.at(-1);
+      const citation = experiment(root,action.experiment);
+      const baselineExperiment = experiment(root,action.baselineExperiment).experiment;
+      const events = [...(citation.experiment ? review.packetById(root,citation.experiment.packetId).events : []),
+        ...(baselineExperiment ? review.packetById(root,baselineExperiment.packetId).events : [])];
+      const evaluation = action.evaluation ? acceptance.verify(attempt.acceptance,action.evaluation,
+        {baseRevision:attempt.baseRevision,candidateRevision:attempt.candidateRevision,events}) : undefined;
+      const classified = delivery(action.delivery || attempt.delivery,attempt,evaluation);
+      return {kind:'verdict', verdict:action.verdict, note, ...citation,
+        ...(baselineExperiment && {baselineExperiment}),
+        ...(evaluation && {evaluation}),...(classified && {delivery:classified})};
+    }
+    case 'review-delivery': {
+      expectStatus(state,['approved','awaiting-approval']);
+      const classified = delivery(action.delivery,state.attempts.at(-1));
+      if (!classified) throw new Error('Supply a fresh host delivery classification');
+      return {kind:'review-delivery',note,delivery:classified};
+    }
+    case 'approve':
+    case 'reject-delivery':
+      expectStatus(state,['awaiting-approval']);
+      return {kind:action.kind,note,binding:boundAction(state.attempts.at(-1),action)};
+    case 'operational-retry':
+      expectStatus(state,['open','proposed','approved','awaiting-approval','watching','satisfied','target-met','suspected-regression']);
+      return {kind:'operational-retry',note};
     case 'reopen':
-      expectStatus(state, ['deferred','rejected','merged','escalated','satisfied']);
-      return {kind:'reopen', note};
+      expectStatus(state, ['deferred','rejected','rejected-delivery','merged','escalated','satisfied','target-met','drifted','evaluation-error']);
+      return {kind:'reopen', note, ...(state.attempts.length >= state.maxTotalAttempts && {maxTotalAttempts:state.maxTotalAttempts + state.maxAttempts})};
     case 'correction': return {kind:'correction', note};
     default: throw new Error('Unknown evolution action ' + action.kind);
   }
@@ -329,6 +457,11 @@ function land(root, id, expectedRevision, deliverSync) {
     if (state.revision !== expectedRevision) throw stale();
     expectStatus(state, ['approved']);
     const attempt = state.attempts.at(-1);
+    const bound = bindingFor(attempt);
+    const human = attempt.approval && Object.keys(bound).every(k => attempt.approval[k] === bound[k]);
+    const automatic = attempt.delivery.mode === 'automatic' && attempt.evaluation?.grounded === true &&
+      attempt.acceptance?.kind === 'trusted-replay' && attempt.acceptance.hash === bound.acceptanceHash && attempt.evaluation.hash === bound.evaluationHash;
+    if (!human && !automatic) throw new Error('Candidate requires explicit approval of its current delivery evidence');
     if (!attempt.landingIntent) {
       append(root, id, state.revision + 1, {kind:'landingIntent'});
       state = replay(history(root, id)).state;
@@ -367,7 +500,8 @@ function windowCheck(root, id, view, samples) {
       append(root,id,++revision,{kind:'judgeRequest',attempt:attempt.number,...header,...(result && {staticResult:result})});
     } else {
       append(root,id,++revision,{kind:'judgment',attempt:attempt.number,result:{...header,...result, evaluator:rule.evaluator,
-        method:'script',samples:events.length, passed:result.outcome === 'insufficient' ? null : result.outcome === 'pass'}});
+        method:'script',samples:events.length,monitoringPolicy:1,observedAt:events.at(-1)?.at,
+        passed:result.outcome === 'insufficient' ? null : result.outcome === 'pass'}});
     }
   }
   return revision === state.revision ? state : replay(history(root,id)).state;
@@ -378,7 +512,7 @@ function observe(root, id, events, {isDescendant = () => false} = {}) {
   return withFindingLock(root, id, () => {
     const view = sync(root,id);
     const {state, seen, prior} = view;
-    if (!['watching','satisfied'].includes(state.status)) return state;
+    if (!['watching','satisfied','target-met','suspected-regression'].includes(state.status)) return state;
     const attempt = state.attempts.at(-1);
     const {prediction, projectRevision} = attempt;
     const scripted = prediction.evaluator === flexible.evaluator;
@@ -390,7 +524,12 @@ function observe(root, id, events, {isDescendant = () => false} = {}) {
       const sample = scripted ? flexible.project(event,prediction) : comparable(event, prediction);
       if (!sample) continue;
       if (!versions.has(sample.projectRevision)) versions.set(sample.projectRevision, isDescendant(projectRevision, sample.projectRevision) === true);
-      if (versions.get(sample.projectRevision)) {
+      if (sample.projectRevision !== projectRevision && versions.get(sample.projectRevision)) {
+        append(root,id,state.revision + 1,{kind:'drift',attempt:attempt.number,observedRevision:sample.projectRevision,eventId:sample.id,
+          note:'Later project code changed. These observations cannot be attributed to the delivered candidate; rebaseline explicitly.'});
+        return replay(history(root,id)).state;
+      }
+      if (sample.projectRevision === projectRevision) {
         eligible.push(sample);
         seen.add(sample.id);
       }
@@ -407,8 +546,12 @@ function observe(root, id, events, {isDescendant = () => false} = {}) {
       if (sample.adverse) adverse++;
       if (count < prediction.minSamples) continue;
       const rate = adverse / count, passed = rate <= prediction.maxRate;
+      const measured = attempt.baseline.samples > 0 && Number.isFinite(attempt.baseline.rate);
+      const assessment = !measured ? 'unmeasured-baseline' : rate < attempt.baseline.rate ? 'lower-observed-rate' :
+        rate > attempt.baseline.rate ? 'higher-observed-rate' : 'unchanged-observed-rate';
       verifications.push({window:attempt.verifications.length + verifications.length + 1, metric:prediction.metric,
-        samples:count, adverse, rate, passed, lastEventId:sample.id, through:sample.at});
+        samples:count, adverse, rate, passed,targetMet:passed,assessment,monitoringPolicy:1,
+        lastEventId:sample.id, through:sample.at});
       count = 0;
       adverse = 0;
       if (!passed) break;
@@ -419,4 +562,4 @@ function observe(root, id, events, {isDescendant = () => false} = {}) {
   });
 }
 
-module.exports = {open, get, list, history, apply, land, observe};
+module.exports = {open, get, list, history, replay, apply, land, observe};

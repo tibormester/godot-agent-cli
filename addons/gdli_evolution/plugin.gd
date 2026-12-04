@@ -64,6 +64,11 @@ func _show_notices() -> void:
 		var result: Variant = JSON.parse_string(FileAccess.get_file_as_string(LAST_RUN))
 		if result is Dictionary and result.has("error"):
 			_notify(str(result.error), str(result.error))
+		elif result is Dictionary and result.get("job", "") == "awaiting-approval":
+			var finding_id := str(result.get("findingId", ""))
+			_notify("approval/" + finding_id, "Proposal " + finding_id + " is waiting for approval. Open Evolution in gdli traces dashboard, or run gdli-evolve status.")
+		elif result is Dictionary and result.get("job", "") == "blocked":
+			_notify("blocked/" + str(result.get("findingId", "")), str(result.get("reason", "Evolution work needs attention.")))
 
 func _exit_tree() -> void:
 	if _pipe != null:

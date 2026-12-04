@@ -21,14 +21,14 @@ function url(path, params = {}) {
 }
 
 function layout({project, title, active, body, consolePanel = ''}) {
-  const links = [['/', 'Overview'], ['/bursts', 'Bursts'], ['/reviews', 'Reviews'], ['/docs', 'Documentation']];
+  const links = [['/', 'Overview'], ['/bursts', 'Bursts'], ['/reviews', 'Reviews'], ['/evolution', 'Evolution'], ['/docs', 'Documentation']];
   const nav = links.map(([path, name]) => {
     const selected = [path, name.toLowerCase()].includes(String(active).toLowerCase());
     return `<a href="${path}"${selected ? ' aria-current="page"' : ''}>${name}</a>`;
   }).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>${esc(title)} · ${esc(project)} · GDLI</title><link rel="icon" href="/assets/gdli.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/assets/dashboard.css"><script src="/assets/dashboard-time.js" defer></script><script src="/assets/dashboard-controls.js" defer></script><script src="/assets/dashboard.js" defer></script><script src="/assets/dashboard-console.js" defer></script></head><body>
+    <link rel="stylesheet" href="/assets/dashboard.css"><script src="/assets/dashboard-time.js" defer></script><script src="/assets/dashboard-controls.js" defer></script><script src="/assets/dashboard.js" defer></script><script src="/assets/dashboard-console.js" defer></script><script src="/assets/dashboard-evolution.js" defer></script></head><body>
     <a class="skip" href="#main">Skip to content</a>
     <header class="app-header"><div class="shell mast"><a class="brand" href="/"><img src="/assets/gdli.svg" width="32" height="32" alt=""><strong>GDLI</strong></a><span class="project" title="Godot project">${esc(project)}</span></div>
     <nav class="shell primary-nav" aria-label="Main navigation">${nav}</nav></header>

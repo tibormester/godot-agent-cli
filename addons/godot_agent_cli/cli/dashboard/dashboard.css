@@ -49,7 +49,7 @@ code { font: .88em/1.5 'IBM Plex Mono', Consolas, monospace; overflow-wrap: anyw
 .brand span, .project, .meta, .muted, .row-sub, .page-count, .crumb, .stat-list { color: var(--muted); }
 .brand span { border-left: 1px solid var(--line); padding-left: .75rem; margin-left: .15rem; }
 .project { font-size: .92rem; overflow-wrap: anywhere; text-align: right; }
-.primary-nav, .tabs { display: flex; gap: 1.65rem; align-items: stretch; }
+.primary-nav, .tabs { display: flex; gap: 1.65rem; align-items: stretch; flex-wrap: wrap; }
 .primary-nav a, .tabs a { display: inline-block; color: var(--muted); text-decoration: none; padding: .47rem .05rem; border-bottom: 2px solid transparent; }
 .primary-nav [aria-current=page], .tabs [aria-current=page] { color: var(--ink); border-color: var(--accent); font-weight: 620; }
 .skip { position: absolute; left: .6rem; top: -100px; z-index: 2; background: var(--surface); padding: .5rem 1rem; }
@@ -128,6 +128,22 @@ select { cursor: pointer; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 [hidden] { display: none !important; }
+.evolution-alert { margin: 1.2rem 0; padding: .9rem 1rem; border: 1px solid var(--accent); border-inline-start-width: .3rem; border-radius: .4rem; background: var(--tint); }
+.evolution-alert a { margin-inline-start: .4rem; white-space: nowrap; }
+.evolution-section { margin-block: 1.2rem; padding-bottom: .4rem; }
+.evolution-section > p, .evolution-section > form { margin-inline: 1rem; }
+.evolution-card { padding: .8rem 1rem; overflow-wrap: anywhere; }
+.evolution-card + .evolution-card { border-top: 1px solid var(--line); }
+.evolution-card h3 { margin: 0 0 .5rem; font-size: 1.05rem; }
+.evolution-card pre, .evolution-diff { overflow: auto; max-width: 100%; padding: .8rem; background: var(--input); border: 1px solid var(--line); border-radius: .3rem; }
+.evolution-diff { font: .86rem/1.5 Consolas, monospace; }
+.evolution-card form { margin-top: 1rem; }
+.evolution-card form label { display: grid; gap: .3rem; }
+.evolution-card form input { width: min(100%, 46rem); }
+.evolution-actions { display: flex; flex-wrap: wrap; gap: .6rem; }
+.evolution-state { background: var(--raised); color: var(--ink); }
+.evolution-state[data-state="awaiting-approval"], .evolution-state[data-state="suspected-regression"], .evolution-state[data-state="drifted"] { border: 1px solid var(--accent); }
+.evolution-reasons { padding-inline-start: 1.4rem; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .review-marker { display: inline-block; margin-inline-start: .4rem; color: var(--muted); font-size: .84em; }
 .breadcrumbs, .crumb { font-size: .91rem; margin: 0 0 1.1rem; }

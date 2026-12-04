@@ -5,6 +5,7 @@ const {createHash, randomBytes} = require('node:crypto');
 const {createQueries} = require('./trace-dashboard-query');
 const ui = require('./trace-dashboard-ui');
 const {reviewPage} = require('./trace-dashboard-reviews');
+const evolution = require('./trace-dashboard-evolution');
 const {createDashboardDocs} = require('./trace-dashboard-docs');
 const {documentationPage, terminal} = require('./trace-dashboard-docs-ui');
 const {createShell} = require('./trace-dashboard-shell');
@@ -19,6 +20,7 @@ const assets = new Map([
   ['/assets/dashboard-time.js', ['dashboard-time.js', 'text/javascript']],
   ['/assets/dashboard-controls.js', ['dashboard-controls.js', 'text/javascript']],
   ['/assets/dashboard-console.js', ['dashboard-console.js', 'text/javascript']],
+  ['/assets/dashboard-evolution.js', ['dashboard-evolution.js', 'text/javascript']],
   ['/assets/gdli.svg', ['gdli.svg', 'image/svg+xml']],
 ]);
 const traceFilters = ['source', 'includeReview', 'harness', 'outcome', 'from', 'to', 'refresh'];
@@ -32,6 +34,8 @@ const routes = {
   '/finding': ['id'],
   '/docs': ['doc', 'group', 'refresh'],
   '/transcript': ['token'],
+  '/evolution': [],
+  '/evolution/diff': ['id', 'attempt'],
 };
 
 function httpError(statusCode, message) {
@@ -89,7 +93,7 @@ function queryFor(url) {
   return q;
 }
 
-async function consoleInput(req) {
+async function jsonInput(req) {
   if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] || '')) {
     throw httpError(415, 'Send a JSON command.');
   }
@@ -106,6 +110,11 @@ async function consoleInput(req) {
   let body;
   try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
   catch { throw httpError(400, 'Invalid JSON command.'); }
+  return body;
+}
+
+async function consoleInput(req) {
+  const body = await jsonInput(req);
   if (!body || typeof body.command !== 'string') throw httpError(400, 'Enter a shell command.');
   return body.command;
 }
@@ -155,6 +164,19 @@ async function startDashboard(root, {port} = {}) {
       const url = new URL(req.url, origin);
       if (url.origin !== origin || req.url.length > 4096) throw httpError(400, 'Invalid dashboard URL');
       const route = url.pathname;
+      if (route === '/evolution/action') {
+        const json = (code, data) => send(code, 'application/json', JSON.stringify(data));
+        if (req.method !== 'POST') {
+          res.setHeader('Allow', 'POST');
+          return json(405, {error:'Use the approval controls on the Evolution page.'});
+        }
+        if (req.headers['x-gdli-console'] !== consoleToken || req.headers.origin !== origin || url.search ||
+          ![undefined, 'same-origin'].includes(req.headers['sec-fetch-site'])) {
+          return json(403, {error:'Review the proposal from this dashboard.'});
+        }
+        try { return json(200, await evolution.action(root, await jsonInput(req))); }
+        catch (error) { return json(error.statusCode || 500, {error:error.statusCode ? error.message : 'Unable to act on this proposal. Reload its current status.'}); }
+      }
       if (route === '/console') {
         const json = (code, data) => send(code, 'application/json', JSON.stringify(data));
         if (!['GET', 'POST'].includes(req.method)) {
@@ -208,10 +230,14 @@ async function startDashboard(root, {port} = {}) {
       } else if (route === '/docs') {
         active = 'Documentation';
         ({title, body} = await documentationPage(docs, q));
+      } else if (route === '/evolution' || route === '/evolution/diff') {
+        active = 'Evolution';
+        ({title, body} = route === '/evolution' ? evolution.evolutionPage(root) : evolution.diffPage(root, q));
       } else {
         active = 'Reviews';
         ({title, body} = await reviewPage(root, route, q, queries));
       }
+      if (active !== 'Evolution') body = evolution.pendingNotice(evolution.readEvolution(root)) + body;
       send(200, 'text/html', ui.layout({project, title, active, body, consolePanel}));
     } catch (error) {
       if (res.headersSent || res.destroyed) return;

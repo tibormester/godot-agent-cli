@@ -6,8 +6,9 @@ const addon = 'addons/godot_agent_cli';
 const standards = addon + '/skills/gdli-check-improvement/references/standards.md';
 const checker = addon + '/cli/src/trace-health.js';
 const manifests = ['package.json', addon + '/package.json'];
-const paths = [addon, ':(glob)addons/*/gdli_module.gd', 'tests', 'package.json'];
-const scope = 'GDLI addon, project command modules, repository tests and root package.json';
+const evolution = 'addons/gdli_evolution';
+const paths = [addon, evolution, ':(glob)addons/*/gdli_module.gd', 'tests', 'package.json'];
+const scope = 'GDLI and Evolution add-ons, project command modules, repository tests and root package.json';
 
 function git(root, args) {
   return spawnSync('git', args, {
@@ -100,6 +101,9 @@ function checkHealth(root, base = 'HEAD') {
     if (result.standards === 'unbaselined') result.notes.push('The base commit has no review standards. Establish a maintainer-owned baseline.');
     if (result.addedDependencies.length) result.notes.push('Justify each new runtime dependency against the demonstrated benefit.');
     if (changes.some((c) => c.file === checker)) result.notes.push('Checker changed. Run the checker from a trusted checkout against this candidate.');
+    if (changes.some(c => c.file.startsWith(evolution + '/'))) {
+      result.notes.push('Evolution controller or evaluation changed. Explicit delivery approval is required.');
+    }
     if (result.notes.length) result.status = 'review';
     if (result.standards === 'changed') {
       result.status = 'blocked';

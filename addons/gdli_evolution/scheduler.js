@@ -7,9 +7,10 @@ const {withModeLock, isRunning} = require('../godot_agent_cli/cli/src/processes'
 const {readReportEvents} = require('../godot_agent_cli/cli/src/trace-store');
 const {evolutionEnabled} = require('../godot_agent_cli/cli/src/trace-revision');
 const {writeJSON} = require('./evaluator');
+const controls = require('./controls');
 
 const HOUR = 60 * 60_000;
-const progressing = new Set(['investigate','propose','check','land','judge','observe','rebase','superseded']);
+const progressing = new Set(['investigate','acceptance','propose','check','land','judge','observe','rebase','superseded','review-required']);
 
 function read(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
@@ -35,6 +36,7 @@ function cadenceStatus(root) {
   const view = {enabled:evolutionEnabled(root), idleMs:HOUR, lastActivity:activity ? {...activity, at:new Date(activity.at).toISOString()} : null,
     nextCheckAt:null, retryAt:state.retryAt ? new Date(state.retryAt).toISOString() : null};
   if (!view.enabled) return {...view,status:'disabled'};
+  if (controls.snapshot(root).paused) return {...view,status:'paused'};
   if (state.owner && isRunning(state.owner)) return {...view, status:'running'};
   if (!activity) return {...view, status:'awaiting-activity'};
   if (handled(state, activity)) return {...view, status:'caught-up'};
@@ -55,10 +57,10 @@ function recoverActivity(root) {
   return latest;
 }
 
-async function runStage(root) {
-  // A newly landed worker or evaluator is loaded on the very next stage.
+async function runStage(root, context) {
+  // Controller changes require explicit approval. Each stage loads one installed revision.
   const script = path.join(root, 'addons', 'gdli_evolution', 'scheduler.js');
-  const result = await promisify(execFile)(process.execPath, [script, 'stage', root], {cwd:root, windowsHide:true});
+  const result = await promisify(execFile)(process.execPath, [script, 'stage', root, String(context.generation)], {cwd:root, windowsHide:true});
   return JSON.parse(result.stdout);
 }
 
@@ -67,7 +69,7 @@ function subscribe(root, {idleMs = HOUR, backoffMs = 60_000, tick = runStage, no
   const signal = path.join(dir, 'activity.json'), cursor = path.join(dir, 'cadence.json');
   fs.mkdirSync(dir, {recursive:true});
   let latest, timer, watcher, retryWatch;
-  let stopped = false, busy = false;
+  let stopped = false, busy = false, ownsWork = false, closePromise;
   const ownerId = randomUUID();
   const locked = fn => withModeLock(root, 'cadence', 'evolution', fn);
 
@@ -77,9 +79,11 @@ function subscribe(root, {idleMs = HOUR, backoffMs = 60_000, tick = runStage, no
     return latest;
   }
   function due(state, activity) {
+    const control = controls.snapshot(root);
+    if (control.paused) return;
     if (state.owner && state.ownerId !== ownerId && isRunning(state.owner)) return Date.now() + 30 * 60_000;
     if (!activity) return;
-    if (handled(state, activity)) return;
+    if (handled(state, activity) && (state.generation === undefined || state.generation === control.generation)) return;
     return Math.max(activity.at + idleMs, state.retryAt || 0);
   }
   function schedule() {
@@ -100,17 +104,20 @@ function subscribe(root, {idleMs = HOUR, backoffMs = 60_000, tick = runStage, no
     try {
       // Serialize only the cursor updates. A second editor sleeps while the
       // owner evaluates, and receives a filesystem event when the lease clears.
-      const active = await locked(() => {
+      const claim = await locked(() => {
         const state = read(cursor) || {};
         const activity = newer(readActivity(), newer(state.active, state.recovered));
         const deadline = due(state, activity);
         if (stopped || deadline === undefined || deadline > Date.now()) return;
-        writeJSON(cursor, {...state, active:activity, owner:process.pid, ownerId});
-        return activity;
+        const generation = controls.snapshot(root).generation;
+        writeJSON(cursor, {...state, active:activity, owner:process.pid, ownerId,generation});
+        return {activity,generation};
       });
-      if (!active) return;
+      if (!claim) return;
+      const active = claim.activity;
+      ownsWork = true;
       let result, failure;
-      try { result = await tick(root); }
+      try { result = await tick(root,{generation:claim.generation}); }
       catch (error) { failure = error; }
       await locked(() => {
         const state = read(cursor) || {};
@@ -142,14 +149,14 @@ function subscribe(root, {idleMs = HOUR, backoffMs = 60_000, tick = runStage, no
       notice(error.message);
       if (!stopped) timer = setTimeout(schedule, backoffMs);
       return;
-    } finally { busy = false; }
+    } finally { busy = false; ownsWork = false; }
     schedule();
   }
   async function watch() {
     if (stopped) return;
     try {
       watcher = fs.watch(dir, (event, name) => {
-        if (!name || name === 'activity.json' || name === 'cadence.json') schedule();
+        if (!name || ['activity.json','cadence.json','control.json'].includes(name)) schedule();
       });
       watcher.once('error', error => {
         watcher.close();
@@ -176,23 +183,36 @@ function subscribe(root, {idleMs = HOUR, backoffMs = 60_000, tick = runStage, no
     clearTimeout(timer);
     clearTimeout(retryWatch);
     watcher?.close();
+    // Only an owner with current work revokes that generation. Closing a second
+    // idle editor must not cancel another editor's evaluator.
+    closePromise ||= ownsWork ? controls.stop(root,{pause:false}) : Promise.resolve();
+    return closePromise;
   }};
 }
 
 if (require.main === module) {
-  const [action, root] = process.argv.slice(2);
+  const [action, root, generation] = process.argv.slice(2);
   if (action === 'stage') {
-    require('./worker').tick(root).then(({job, retryAt, reason}) => console.log(JSON.stringify({job, retryAt, reason})),
+    if (!/^\d+$/.test(generation || '') || !Number.isSafeInteger(Number(generation))) {
+      console.error('Evolution stage requires its claimed cancellation generation.');
+      process.exitCode = 1;
+    } else require('./worker').tick(root,{generation:Number(generation)}).then(({job, retryAt, reason}) => console.log(JSON.stringify({job, retryAt, reason})),
       error => {console.error(error.message); process.exitCode = 1;});
   } else if (action === 'watch') {
     const sub = subscribe(root, {notice:message => {
       if (!process.stdout.writableEnded) process.stdout.write(JSON.stringify({notice:message || ''}) + '\n');
     }});
-    const stop = () => {
-      sub.close();
-      // Windows can keep stdout's native pipe open until the entire process
-      // exits. Acknowledge now so the editor can close while a stage finishes.
-      if (!process.stdout.writableEnded) process.stdout.end('stopped\n');
+    let stopping = false;
+    const stop = async () => {
+      if (stopping) return;
+      stopping = true;
+      try {
+        await sub.close();
+        if (!process.stdout.writableEnded) process.stdout.end('stopped\n');
+      } catch (error) {
+        if (!process.stdout.writableEnded) process.stdout.end(JSON.stringify({notice:error.message}) + '\n');
+        process.exitCode = 1;
+      }
       process.stdin.destroy();
     };
     process.stdout.on('error', stop);

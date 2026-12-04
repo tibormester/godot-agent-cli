@@ -17,15 +17,41 @@ node addons/gdli_evolution/cli.js status F-ID
 node addons/gdli_evolution/cli.js history F-ID
 ```
 
-All commands return JSON. `--project DIR` selects an installed game explicitly. A manual `tick` checks now and runs at most one evaluator stage. Disabling Evolution in Godot stops automatic reviews.
+All commands return JSON. `--project DIR` selects an installed game explicitly. A manual `tick` checks now and runs at most one evaluator stage. `stop` persists a delivery pause and revokes the running generation; `resume` permits fresh work. Closing or disabling the owning editor cancels its active evaluator before shutdown is acknowledged. An idle second editor does not cancel another editor's work.
 
 ## How a finding evolves
 
 1. GDLI's development intake becomes due at the normal burst or recurring-error threshold. The investigator inspects the frozen packet, records claims with burst citations and finishes it. A finished, manually prepared development packet with a finding is eligible too.
-2. For an open finding, the worker creates a detached worktree at the current project commit. A proposer compares the baseline and a change, runs a focused test, and returns a prediction. Reject, defer and merge are available decisions. A merge cites the surviving finding.
-3. The host pins the candidate commit and prediction before requesting an independent checker in a fresh worktree. The checker gets the diff revisions, the original finding and prior attempts. A keep verdict permits automatic delivery of that exact commit. Uncommitted project changes delay delivery. If the branch advances independently, the worker asks for a fresh candidate against the new base. Experiment traces from the candidate and checker are frozen before their worktrees are released.
-4. A delivered attempt waits for comparable development use. Sufficient evidence automatically verifies the prediction. A miss reopens the same finding. The next proposer sees the previous measurement and can revise its patch and prediction. Success keeps the finding under observation. A later failed window reopens it and starts a new attempt budget.
-5. The default budget is three proposed candidates per cycle. An unsuccessful check or verification at the limit escalates the finding. The editor surfaces the finding ID and the CLI exposes its complete history. After addressing the cause, use `reopen F-ID --revision N --note "reason"`. A correction to the original claim through `gdli traces correct` also reaches the lifecycle and invalidates stale work.
+2. A read-only acceptance stage freezes a comparison before the proposer edits files. Its objective and checks stay fixed throughout the finding's cycle. The proposer edits a detached worktree, compares baseline and candidate, and returns a patch and a separate live-use prediction. Reject, defer and merge remain available decisions.
+3. The host pins the candidate and asks an independent checker to compare it with a separate baseline worktree. Source changes or unexpected untracked/ignored inputs in either comparison invalidate a keep verdict. Generated `.gdli/` and `.godot/` outputs are permitted. Experiment parameters are captured only in these isolated comparison worktrees; both sets of evidence are frozen before release.
+4. The host classifies the real diff. An in-scope candidate with a grounded trusted comparison may land automatically. Every other checked candidate waits as `awaiting-approval`, with an exact diff in the dashboard. A mixed candidate is reviewed as a whole. Human approval binds its finding revision, base/candidate commits, policy hash, acceptance hash and evaluation hash. Uncommitted work delays delivery; independent branch advancement invalidates the comparison and approval.
+5. A delivered attempt waits for comparable ordinary development use. Rate predictions report `target-met` and a separate comparison with the observed baseline; they do not claim causality. One failed window is `suspected-regression`. By default, a second failed window at least 60 seconds later confirms it and can reopen the finding within the existing budget. Success does not refresh that budget. A later descendant revision marks the measurement `drifted`; explicitly reopen to establish a new comparison. Insufficient evidence keeps waiting.
+6. Defaults allow three candidates per cycle and nine total candidates per finding. Exhaustion escalates the finding. An explicit `reopen F-ID --revision N --note "reason"` starts a new criteria cycle and can extend an exhausted total allowance by one cycle. Maintainer corrections through `gdli traces correct` invalidate stale work without silently weakening the frozen criteria. Failed predictions retain their delivered changes and history; they do not reset or blindly revert the development branch.
+
+## Delivery scope and approval
+
+Default automatic paths cover `addons/*/gdli_module.gd` and its UID, GDLI's command modules/core, ordinary CLI code, docs and skills. Host-protected exclusions take precedence: Evolution code, trusted recorder/review/checker support, the dashboard approval surface, maintainer standards, agent/repository execution configuration, dependency manifests and lockfiles, symlinks and submodules require review. Other project files require review unless the maintainer adds them to `delivery.automaticPaths`.
+
+```sh
+gdli-evolve approve F-ID --revision N --candidate FULL_SHA --note "What I reviewed"
+gdli-evolve reject F-ID --revision N --candidate FULL_SHA --note "Why this should not land"
+gdli-evolve retry F-ID --revision N --note "Repaired the local runner"
+gdli-evolve retry E-PACKET-ID --note "Repaired the investigator"
+gdli-evolve stop
+gdli-evolve resume
+```
+
+`gdli status` warns about waiting proposals. The dashboard's **Evolution** page provides approval/rejection controls, local exact diffs and every delivered attempt. Recognized Git hosting remotes provide commit links; local commits also include a `git show` command. Approval does not push a commit. A changed policy, branch, candidate or evaluation requires re-review.
+
+Scope enforcement controls delivery. It is not a sandbox for running generated code. Agent execution still uses the configured runner's access, credentials and network policy. Controller changes can be proposed but cannot automatically replace the installed authority.
+
+## Frozen acceptance comparisons
+
+The read-only `acceptance` stage returns an objective and named checks. `trusted-replay` checks use mechanical exit-code or GDLI JSON assertions; `custom` checks can describe a rubric and remain proposals for human delivery review. Each check records its command tool/arguments, timeout, baseline expectation and candidate expectation. A trusted reproduced fix requires at least one failing baseline check and passing candidate checks.
+
+The checker supplies paired receipts bound to the acceptance hash and both Git revisions. The host computes mechanical outcomes from the receipts and validates them against the frozen expectations. Automatic delivery additionally requires independently recorded, matching GDLI experiment observations for both revisions. Currently complete JSON result values and non-GDLI process outputs cannot be authenticated from ordinary trace metadata; those comparisons remain checker-reported evidence requiring human approval. A custom script returning pass is never sufficient by itself to authorize delivery.
+
+These checks establish the recorded comparison, not a general proof of correctness. Unknown or missing evidence is visible as a review reason rather than silently treated as success.
 
 ## Writing a prediction
 
@@ -54,9 +80,9 @@ Existing rate predictions are also supported.
 {"verb":"inspect","target":"game","metric":"errorRate","maxRate":0.1,"minSamples":20}
 ```
 
-This rule checks every 20 distinct eligible calls. Two errors out of 20 satisfy it. Three reopen the finding. A period with no eligible calls consumes no attempts. Each new window uses fresh calls and adds its result to the history. Thresholds belong to the prediction and can differ between commands.
+This rule checks every 20 distinct eligible calls. Two errors out of 20 meet the target. Three flag a suspected regression; confirmation requires a later failing window after the configured cooldown. A period with no eligible calls consumes no attempts. Each window uses fresh calls and adds its result to history. Thresholds belong to the monitoring prediction, not to the pre-delivery acceptance criteria.
 
-Every prediction uses completed ordinary development calls matching its filters. Each event must start at or after landing and carry the landed SHA or a descendant. For live commands the running Godot process pins its project revision at startup. Its revision and the clean checkout at command time must agree. Uncommitted work, an older running engine, a missing revision, review traffic, and incomplete calls can leave a prediction waiting. The CLI exposes its progress. Journaled observations survive live trace rotation. An inactive worker can only recover raw events still present in GDLI's 30-day live window.
+Every prediction uses completed ordinary development calls matching its filters. Each event must start at or after landing and carry the exact landed SHA. Comparable activity from a descendant commit stops attribution with `drifted`, instead of assigning that later change's effects to the original candidate. For live commands the running Godot process pins its project revision at startup. Its revision and the clean checkout at command time must agree. Uncommitted work, an older running engine, a missing revision, review traffic and incomplete calls can leave a prediction waiting. Journaled observations survive trace rotation. An inactive worker can recover only raw events still in GDLI's 30-day live window.
 
 `errorRate` counts failed calls divided by eligible calls. `retryRate` counts an observed repeat after a failed matching call in the same caller, session, target and project revision, within 60 seconds and without overlapping the preceding call. This is a command-level proxy for friction. It does not establish whether the player accomplished a gameplay objective. Legacy events with an unknown revision can appear in a labeled historical baseline. Verification requires a known revision.
 
@@ -67,6 +93,9 @@ Every prediction uses completed ordinary development calls matching its filters.
 | `.gdli/traces/reviews/` | The original evidence packets, cited bursts, finding and maintainer corrections. Imported experiment packets are readable with `gdli traces report --packet E-ID`. |
 | `.gdli/evolution/findings/F-ID/00000000.json` and subsequent numbered files | An append-only journal. It records attempts, base/candidate/landed Git SHAs, predictions, baseline denominators, verdicts, evidence and verification windows. Each event ID counts once per attempt. Historical measurements survive live trace rotation. |
 | `.gdli/evolution/jobs/` and `worktrees/` | Stage responses and isolated working copies. A restarted stage can resume a completed response. Candidate commits remain addressable under local Git refs named `refs/gdli-evolution/…`. |
+| `.gdli/evolution/acceptance/` | Immutable, versioned-per-cycle acceptance contracts with content hashes. |
+| `.gdli/evolution/control.json` and `running/` | Delivery pause, cancellation generation and owned evaluator execution receipts. Cached responses from a revoked generation cannot be reused. |
+| `.gdli/evolution/usage.json` | UTC-day evaluator invocations and reserved/used runtime, including failed evaluations. |
 | `.gdli/evolution/alerts.json` and `last-run.json` | Escalated findings and the latest worker outcome or evaluator error. |
 | `.gdli/evolution/activity.json` and `cadence.json` | One ordinary command ID, phase and timestamp signal the last activity. The cursor records active or completed activity, the worker's claim and any retry deadline. The editor watches these files and recovers recent traces once at startup. |
 
@@ -79,10 +108,20 @@ Optional settings live in `.gdli/evolution/config.json`. Unspecified intake sett
 ```json
 {
   "maxAttempts": 3,
+  "maxTotalAttempts": 9,
   "minBursts": 30,
   "minThreads": 3,
+  "delivery": {"mode":"scoped"},
+  "monitoring": {"confirmFailures":2,"confirmationCooldownMs":60000},
+  "limits": {"maxJobsPerDay":24,"maxRuntimeMsPerDay":3600000,"evaluatorTimeoutMs":600000,"maxOperationalFailures":3},
   "runner": {"command":"node","args":["/absolute/path/to/project-evaluator.js"]}
 }
 ```
 
-A custom executable receives one JSON job on stdin and writes one JSON result to stdout. Use absolute paths in the runner configuration because each stage has its own working directory. The investigator returns cited findings, the proposer edits its isolated checkout, and the checker reviews the candidate. A `judge` job receives the fixed rubric, frozen events, baseline and any static result. It runs in an empty temporary directory and returns `{"outcome":"pass","rationale":"…","eventIds":["…"]}`, or the corresponding fail or insufficient result. The host validates citations before recording the verdict. Child GDLI processes inherit experiment and review labels. A missing executable or invalid response backs off for 2, 4, 8, 16 and then 30 minutes between retries. Operational retries leave the current candidate budget intact.
+A custom executable receives one JSON job on stdin and writes one JSON result to stdout. Use absolute executable paths because stages have different working directories. The investigator returns cited findings, the acceptance stage fixes criteria, the proposer edits its isolated checkout, and the checker returns its verdict plus paired evaluation receipts. Custom runners are trusted executables; GDLI does not sandbox them.
+
+A `judge` receives only its fixed rubric, frozen events, baseline and optional static result, runs from an empty temporary directory, and returns `{"outcome":"pass","rationale":"…","eventIds":["…"]}`, fail or insufficient. The host validates citations. Child GDLI processes inherit experiment/review labels.
+
+Missing executables and invalid responses back off before retrying. Three consecutive operational failures block that job by default. After repairing the cause, `retry F-ID --revision N --note TEXT` records the operator's action and clears that finding's operational blockers; `retry E-PACKET-ID --note TEXT` recovers an unfinished investigator packet. Neither resets acceptance, candidate allowances or daily usage.
+
+Evaluator invocations, including failures, consume the daily job allowance. Full timeout runtime is reserved before launch and unused runtime is refunded when it finishes, so a crashed worker cannot erase its reservation. Allowances are assigned to the invocation's UTC start day and reset at midnight. These are invocation/runtime limits, not currency limits. The evaluator timeout cannot exceed twenty minutes. Cancellation revokes delivery permission through a short fence shared with landing, then terminates the active evaluator process tree before acknowledging success. Scheduled subprocesses carry their original generation so delayed startup cannot regain revoked authority. A completed Git delivery is recovered from its journal if needed.

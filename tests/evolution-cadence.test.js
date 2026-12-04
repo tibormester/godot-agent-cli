@@ -10,6 +10,7 @@ const {setTimeout:delay} = require('node:timers/promises');
 const {subscribe, cadenceStatus, HOUR} = require('../addons/gdli_evolution/scheduler');
 const {writeJSON} = require('../addons/gdli_evolution/evaluator');
 const {start, finish} = require('../addons/godot_agent_cli/cli/src/trace-store');
+const {isRunning} = require('../addons/godot_agent_cli/cli/src/processes');
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gdli-cadence-'));
@@ -117,7 +118,7 @@ test('startup catches up an interrupted evaluation, with two editors sharing its
   assert.equal(ticks,1);
 });
 
-test('closing the editor acknowledges shutdown while its current stage can still finish', async t => {
+test('a stopped scheduler ignores results from an obsolete external stage', async t => {
   const p = fixture(t);
   const workerFile = path.join(p.root,'addons/gdli_evolution/scheduler.js');
   fs.mkdirSync(path.dirname(workerFile),{recursive:true});
@@ -147,6 +148,78 @@ test('closing the editor acknowledges shutdown while its current stage can still
     await exited;
   }
   assert.ok(p.cursor().completed);
+});
+
+test('editor shutdown cancels the real active evaluator tree before acknowledging stop', async t => {
+  const p=fixture(t);
+  for (const addon of ['godot_agent_cli','gdli_evolution']) {
+    const source=path.resolve(__dirname,'../addons',addon);
+    fs.cpSync(source,path.join(p.root,'addons',addon),{recursive:true,filter:file=>file!==path.join(source,'dist')});
+  }
+  fs.writeFileSync(path.join(p.root,'project.godot'),'[editor_plugins]\nenabled=PackedStringArray("res://addons/gdli_evolution/plugin.cfg")\n');
+  const runner=path.join(p.dir,'runner.cjs'), marker=path.join(p.dir,'running-pids.json');
+  fs.writeFileSync(runner,`const fs=require('node:fs'),{spawn}=require('node:child_process');
+    process.stdin.resume();const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});
+    fs.writeFileSync(process.argv[2],JSON.stringify({parent:process.pid,pid:child.pid}));setInterval(()=>{},1000);`);
+  writeJSON(path.join(p.dir,'config.json'),{minBursts:1,minThreads:1,runner:{command:process.execPath,args:[runner,marker]}});
+  const at=new Date(Date.now()-HOUR-1000).toISOString(),id=randomUUID();
+  const bucket=path.join(p.root,'.gdli/traces/events',at.slice(0,10),'development',at.slice(11,13));
+  fs.mkdirSync(bucket,{recursive:true});
+  writeJSON(path.join(bucket,id+'.json'),{id,at,source:'development',verb:'inspect',target:'game',outcome:'error',durationMs:1});
+  p.activity(Date.parse(at));
+  const child=spawn(process.execPath,[require.resolve('../addons/gdli_evolution/scheduler'),'watch',p.root],
+    {stdio:['pipe','pipe','pipe'],windowsHide:true});
+  const exited=once(child,'exit');
+  let output='',errors='';
+  child.stdout.setEncoding('utf8').on('data',chunk=>{output+=chunk;});
+  child.stderr.setEncoding('utf8').on('data',chunk=>{errors+=chunk;});
+  try {
+    await until(()=>fs.existsSync(marker));
+    const pid=JSON.parse(fs.readFileSync(marker));
+    child.stdin.write('stop\n');
+    await until(()=>output.includes('stopped\n'));
+    assert.equal(isRunning(pid.parent),false);
+    assert.equal(isRunning(pid.pid),false);
+    child.stdin.end();
+    await exited;
+    assert.equal(child.exitCode,0,errors);
+    const receipt=JSON.parse(fs.readFileSync(path.join(p.dir,'last-run.json')));
+    assert.equal(receipt.job,'cancelled');
+  } finally {
+    if (child.exitCode===null) {child.stdin.end();await exited;}
+  }
+});
+
+test('a stage delayed until after shutdown cannot adopt the new cancellation generation', async t => {
+  const p=fixture(t);
+  const stage=path.join(p.root,'addons/gdli_evolution/scheduler.js');
+  fs.mkdirSync(path.dirname(stage),{recursive:true});
+  fs.writeFileSync(stage,`const fs=require('node:fs'),path=require('node:path');
+    const root=process.argv[3],generation=Number(process.argv[4]),dir=path.join(root,'.gdli/evolution');
+    fs.writeFileSync(path.join(dir,'stage-generation'),String(generation));
+    const timer=setInterval(async()=>{if(!fs.existsSync(path.join(dir,'release')))return;
+      clearInterval(timer);
+      const result=await require(${JSON.stringify(require.resolve('../addons/gdli_evolution/worker'))}).tick(root,{generation});
+      fs.writeFileSync(path.join(dir,'late-result.json'),JSON.stringify(result));console.log(JSON.stringify(result));
+    },20);setTimeout(()=>process.exit(1),8000).unref();`);
+  p.activity(Date.now()-HOUR-1000);
+  const child=spawn(process.execPath,[require.resolve('../addons/gdli_evolution/scheduler'),'watch',p.root],
+    {stdio:['pipe','pipe','pipe'],windowsHide:true});
+  const exited=once(child,'exit');
+  let output='';
+  child.stdout.setEncoding('utf8').on('data',chunk=>{output+=chunk;});
+  try {
+    await until(()=>fs.existsSync(path.join(p.dir,'stage-generation')));
+    assert.equal(fs.readFileSync(path.join(p.dir,'stage-generation'),'utf8'),'0');
+    child.stdin.write('stop\n');
+    await until(()=>output.includes('stopped\n'));
+    fs.writeFileSync(path.join(p.dir,'release'),'');
+    child.stdin.end();
+    await exited;
+    assert.equal(JSON.parse(fs.readFileSync(path.join(p.dir,'late-result.json'))).job,'cancelled');
+  } finally {
+    if(child.exitCode===null){fs.writeFileSync(path.join(p.dir,'release'),'');child.stdin.end();await exited;}
+  }
 });
 
 test('status distinguishes quiet time, backoff, running work and a disarmed cursor', t => {
