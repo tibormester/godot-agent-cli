@@ -193,7 +193,7 @@ test('failed transient cleanup emits one CLI error and preserves its private own
   const preload = `
     const router = require(${JSON.stringify(path.join(src, 'router'))});
     const { writeOwner } = require(${JSON.stringify(path.join(src, 'processes'))});
-    router.runningInstance = async () => null;
+    router.findInstance = async () => null;
     router.fetchRegistry = async () => [];
     require(${JSON.stringify(path.join(src, 'launch'))}).launch = async (opts) => {
       const record = { ...${JSON.stringify(record)}, session: opts.session };
@@ -287,7 +287,7 @@ test('checker timeout stops its child process', async (t) => {
     const cp = require('node:child_process');
     const spawn = cp.spawn;
     cp.spawn = (command, args, options) => spawn(process.execPath, ['-e', ${JSON.stringify(script)}], options);
-    require(${JSON.stringify(path.join(src, 'router'))}).resolvePort = async () => null;
+    require(${JSON.stringify(path.join(src, 'router'))}).findInstance = async () => null;
   `;
   const { status, result } = await runCli(dir, ['check', '--timeout', '700ms'], preload);
   const pid = Number(fs.readFileSync(pidFile, 'utf8'));

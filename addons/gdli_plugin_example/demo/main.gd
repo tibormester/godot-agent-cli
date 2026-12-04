@@ -131,7 +131,6 @@ func _process(delta: float) -> void:
 	inventory_controller.update_dragged_loot()
 	terminal_controller.update_terminal_collapse()
 	recording_controller.update(delta)
-	queue_redraw()
 
 func _draw() -> void:
 	draw_circle(DemoConfig.ARENA_CENTER, DemoConfig.ARENA_RADIUS + 12.0, Color(0.05, 0.08, 0.09, 0.9))

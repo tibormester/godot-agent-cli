@@ -58,6 +58,9 @@ func _inspect(p: Dictionary) -> Variant:
 	return snap
 
 func _screenshot(p: Dictionary) -> Variant:
+	var fmt := str(p.get("format", "webp"))
+	if fmt != "webp" and fmt != "png":
+		return s.err("bad_params", "screenshot format must be webp or png")
 	await s.get_tree().process_frame
 	var img: Image = null
 	if s.is_editor():
@@ -86,7 +89,6 @@ func _screenshot(p: Dictionary) -> Variant:
 		img = s.get_viewport().get_texture().get_image()
 	if img == null:
 		return s.err("handler_error", "failed to capture viewport")
-	var fmt := str(p.get("format", "webp"))
 	var buf: PackedByteArray
 	if fmt == "png":
 		buf = img.save_png_to_buffer()

@@ -31,7 +31,7 @@ function send(port, cmd, params = {}, host = HOST, opts = {}) {
   return new Promise((resolve, reject) => {
     const id = crypto.randomUUID();
     const sock = new net.Socket();
-    let buffer = '';
+    const chunks = [];
     let settled = false;
     let warned = false;
     const timeoutMs = Math.max(1, Number(opts.timeoutMs ?? 30000));
@@ -73,10 +73,13 @@ function send(port, cmd, params = {}, host = HOST, opts = {}) {
     }
     sock.on('data', (chunk) => {
       if (performance.now() - startedAt >= timeoutMs) return timeout();
-      buffer += chunk;
-      const idx = buffer.indexOf('\n');
-      if (idx === -1) return;
-      const line = buffer.slice(0, idx);
+      const idx = chunk.indexOf('\n');
+      if (idx === -1) {
+        chunks.push(chunk);
+        return;
+      }
+      chunks.push(chunk.slice(0, idx));
+      const line = chunks.join('');
       finish();
       let msg;
       try {

@@ -1,18 +1,5 @@
-const { send, resolvePorts, projectRoot } = require('./client');
+const { send, projectRoot } = require('./client');
 const { discover } = require('./discovery');
-
-let discoveredPorts;
-const pinned = new Map();
-function instancePorts() {
-  discoveredPorts ??= resolvePorts(process.cwd());
-  return discoveredPorts;
-}
-
-// Another launch can replace the shared discovery file before this command is sent.
-function rememberLaunch(mode, port) {
-  instancePorts()[mode] = port;
-  pinned.set(mode, { mode, port });
-}
 
 function targetMode(opts, target) {
   if (opts.game) return 'game';
@@ -20,20 +7,18 @@ function targetMode(opts, target) {
   return target === 'game' || target === 'editor' ? target : null;
 }
 
-async function runningInstance(mode) {
+async function findInstance(opts, target) {
+  const mode = targetMode(opts, target);
+  if (opts.port != null) return { port: opts.port, mode };
+  const root = projectRoot(opts.cwd);
   for (const candidate of mode ? [mode] : ['game', 'editor']) {
-    if (pinned.has(candidate)) return pinned.get(candidate);
-    const instance = await discover(projectRoot(), candidate);
-    if (instance) {
-      rememberLaunch(candidate, instance.port);
-      return instance;
-    }
+    const instance = await discover(root, candidate);
+    if (instance) return instance;
   }
   return null;
 }
 
-async function fetchRegistry(opts, sendOpts) {
-  const port = await resolvePort('auto', opts);
+async function fetchRegistry(port, sendOpts) {
   const res = await send(port, 'verbs', {}, undefined, sendOpts);
   if (!res.ok) {
     const e = new Error((res.err && res.err.message) || 'failed to fetch registry');
@@ -66,15 +51,4 @@ function clientErr(message) {
   return e;
 }
 
-// Resolve the port for a verb given its target policy + global overrides.
-async function resolvePort(target, opts) {
-  if (opts.port != null) return opts.port;
-  const mode = targetMode(opts, target);
-  const up = await runningInstance(mode);
-  if (up) return up.port;
-  const e = clientErr(mode ? `${mode} instance not running (gdli launch)` : 'no instance running (gdli launch)');
-  e.code = 'no_instance';
-  throw e;
-}
-
-module.exports = { fetchRegistry, matchVerb, resolvePort, runningInstance, targetMode, instancePorts, rememberLaunch, clientErr };
+module.exports = { fetchRegistry, matchVerb, findInstance, targetMode, clientErr };

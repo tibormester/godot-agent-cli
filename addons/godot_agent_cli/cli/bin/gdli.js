@@ -4,8 +4,8 @@ const path = require('path');
 const { randomUUID } = require('crypto');
 const { currentSession, sessionDir } = require('../src/sessions');
 const { killTracked } = require('../src/processes');
-const { send, projectRoot } = require('../src/client');
-const { fetchRegistry, matchVerb, resolvePort, runningInstance, targetMode, instancePorts, rememberLaunch, clientErr } = require('../src/router');
+const { send, projectRoot, resolvePorts } = require('../src/client');
+const { fetchRegistry, matchVerb, findInstance, targetMode, clientErr } = require('../src/router');
 const launch = require('../src/launch');
 const install = require('../src/install');
 const fmt = require('../src/format');
@@ -58,10 +58,8 @@ function emitErr(code, message, opts) {
   fmt.printErr(code, message, opts.json);
 }
 
-function targetForPort(port, opts) {
-  if (opts.game) return 'game';
-  if (opts.editor) return 'editor';
-  const ps = instancePorts();
+function targetForPort(port) {
+  const ps = resolvePorts(process.cwd());
   if (port === ps.game) return 'game';
   if (port === ps.editor) return 'editor';
   return 'auto';
@@ -102,9 +100,9 @@ function parseGlobals(argv) {
 
 // --- Auto-launch: if a verb needs a live instance and none is up, spawn one (default behavior).
 // Mode follows the verb's target — editor-only built-ins get an editor, everything else a game.
-function autoLaunchMode(rest, opts) {
+function autoLaunchMode(rest) {
   const editorVerb = rest[0] === 'file' || (rest[0] === 'scene' && rest[1] === 'save');
-  return targetMode(opts, editorVerb ? 'editor' : 'game');
+  return editorVerb ? 'editor' : 'game';
 }
 
 function defaultsToHeadless(rest, opts) {
@@ -124,7 +122,6 @@ async function autoLaunch(mode, opts, headless) {
     throw clientErr(`auto-launch (${mode}${headless ? ', headless' : ''}) failed: ${r.line}`);
   }
   if (r.launched) logSession(headless ? `${mode} (headless)` : mode);
-  rememberLaunch(mode, r.port);
   return r;
 }
 
@@ -143,60 +140,40 @@ async function stopTransient(instance) {
   }
 }
 
-// Guarantee an instance is available to serve this run. Returns a teardown fn (to stop a one-shot
-// headless instance) or null. With --headless, the spawned instance is transient and stopped after.
-async function ensureInstance(rest, opts) {
-  if (opts.port != null) return null; // explicit target — assume the caller manages it
-  const existing = await runningInstance(targetMode(opts));
-
-  if (opts.headless) {
-    if (existing) {
-      if (!opts.json) process.stderr.write(`note: ${existing.mode} already running — --headless ignored, using it\n`);
-      return null;
-    }
-    const mode = autoLaunchMode(rest, opts);
-    const r = await autoLaunch(mode, opts, true);
-    if (!opts.json) process.stderr.write(`(spawned a headless ${mode} for this command; stopping it after)\n`);
-    return () => stopTransient(r);
+// Keep the verified endpoint for the lifetime of the action, even if another launch
+// changes the shared port file. Only stop private instances started by this command.
+async function withInstance(rest, opts, action, target) {
+  const existing = await findInstance(opts, target);
+  if (existing) {
+    if (opts.headless && opts.port == null && !opts.json) process.stderr.write(`(using running ${existing.mode})\n`);
+    return action(existing);
   }
-
-  if (existing) return null;
-
-  const mode = autoLaunchMode(rest, opts);
-  if (defaultsToHeadless(rest, opts)) {
-    const r = await autoLaunch(mode, opts, true);
-    if (!opts.json) process.stderr.write(`(spawned a headless ${mode} for eval; stopping it after)\n`);
-    return () => stopTransient(r);
+  const mode = targetMode(opts, target) || autoLaunchMode(rest);
+  const headless = opts.headless || defaultsToHeadless(rest, opts);
+  const instance = await autoLaunch(mode, opts, headless);
+  try {
+    if (!opts.json) process.stderr.write(headless
+      ? `(spawned a headless ${instance.mode} for this command; stopping it after)\n`
+      : `(using ${instance.mode}; run 'gdli kill' to stop it)\n`);
+    return await action(instance);
+  } finally {
+    if (headless && instance.launched) await stopTransient(instance);
   }
-
-  await autoLaunch(mode, opts, false);
-  if (!opts.json) process.stderr.write(`(auto-launched ${mode}; run 'gdli kill' to stop it)\n`);
-  return null;
-}
-
-// Once the verb's real target is known, make sure THAT mode is up — the registry-fetch launch may have
-// started the other one (e.g. a plugin editor-verb we couldn't classify up front). No-op for 'auto'
-// (any running instance satisfies it) and when not auto-launching.
-async function ensureTarget(target, opts) {
-  if (opts.headless || opts.port != null) return;
-  const mode = targetMode(opts, target);
-  if (mode == null) return;
-  if (await runningInstance(mode)) return;
-  await autoLaunch(mode, opts, false);
-  if (!opts.json) process.stderr.write(`(auto-launched ${mode} for ${target}-target verb; 'gdli kill' to stop)\n`);
 }
 
 async function handleHelp(rest, opts) {
   const verbName = rest.join(' ');
-  let registry = null;
-  try {
-    registry = await fetchRegistry(opts, timing.sendOptions(opts, 'auto'));
-  } catch (e) {
-    if (opts.port != null || opts.game || opts.editor || e.code !== 'no_instance') throw e;
-    // no instance: static usage only
+  const instance = await findInstance(opts);
+  if (!instance) {
+    const mode = targetMode(opts);
+    if (mode) {
+      emitErr('no_instance', `${mode} instance not running (gdli launch)`, opts);
+      return 1;
+    }
     fmt.printLine(fmt.STATIC_USAGE, opts.json, { usage: 'offline' });
     return 0;
   }
+  const registry = await fetchRegistry(instance.port, timing.sendOptions(opts, instance.mode));
   if (verbName) {
     const v = registry.find((x) => x.name === verbName);
     if (!v) {
@@ -210,17 +187,9 @@ async function handleHelp(rest, opts) {
   return 0;
 }
 
-async function withInstance(rest, opts, action) {
-  const teardown = await ensureInstance(rest, opts);
-  try {
-    return await action();
-  } finally {
-    if (teardown) await teardown();
-  }
-}
-
 async function handleVerbs(opts) {
-  const registry = await withInstance(['verbs'], opts, () => fetchRegistry(opts, timing.sendOptions(opts, 'auto')));
+  const registry = await withInstance(['verbs'], opts, (instance) =>
+    fetchRegistry(instance.port, timing.sendOptions(opts, instance.mode)));
   fmt.printLine(fmt.renderRegistry(registry), opts.json, registry);
   return 0;
 }
@@ -237,21 +206,21 @@ function saveScreenshot(tokens, res, opts) {
   const { format, width, height, b64 } = res.data;
   const dest = out || path.resolve(process.cwd(), `gdli-screenshot.${format}`);
   fs.writeFileSync(dest, Buffer.from(b64, 'base64'));
-  fmt.printOk({ path: dest, width, height }, opts.json, res);
+  fmt.printOk({ path: dest, width, height }, opts.json, res, opts.data);
   return 0;
 }
 
 // Hybrid compile check: use a running instance if one's up (fast `check` server verb), else spawn a
 // headless Godot to re-parse the project. Either way: print 'ok', or the failing files (+ messages).
 async function handleCheck(opts) {
-  let port = null;
-  try { port = await resolvePort('auto', opts); } catch (e) { port = null; }
+  const instance = await findInstance(opts);
 
   let failures = [];
   let errLines = [];
   let warning = null;
-  if (port) {
-    const res = await send(port, 'check', {}, undefined, timing.sendOptions(opts, targetForPort(port, opts)));
+  if (instance) {
+    const target = instance.mode || targetForPort(instance.port);
+    const res = await send(instance.port, 'check', {}, undefined, timing.sendOptions(opts, target));
     if (!res.ok) { emitErr(res.err.code, res.err.message, opts); return 1; }
     failures = res.data && res.data.failures;
     if (!launch.isFailureList(failures)) {
@@ -288,18 +257,21 @@ async function handleCheck(opts) {
 }
 
 async function handleServerVerb(rest, opts) {
-  const { name, res } = await withInstance(rest, opts, async () => {
-    const registry = await fetchRegistry(opts, timing.sendOptions(opts, 'auto'));
+  const { name, res } = await withInstance(rest, opts, async (source) => {
+    const registry = await fetchRegistry(source.port, timing.sendOptions(opts, source.mode));
     const verb = matchVerb(registry, rest);
     if (!verb) {
       throw clientErr(`unknown verb: ${rest.join(' ')}`);
     }
 
-    await ensureTarget(verb.meta.target, opts);
-    const port = await resolvePort(verb.meta.target, opts);
-    const sendTarget = verb.meta.target === 'auto' ? targetForPort(port, opts) : verb.meta.target;
-    const res = await send(port, '__gdli_run', { tokens: rest }, undefined, timing.sendOptions(opts, sendTarget, rest));
-    return { name: verb.name, res };
+    const target = targetMode(opts, verb.meta.target);
+    const dispatch = async ({ port, mode }) => {
+      const sendTarget = target || mode || targetForPort(port);
+      const res = await send(port, '__gdli_run', { tokens: rest }, undefined, timing.sendOptions(opts, sendTarget, rest));
+      return { name: verb.name, res };
+    };
+    if (opts.port != null || !target || target === source.mode) return dispatch(source);
+    return withInstance(rest, opts, dispatch, target);
   });
   if (!res.ok) {
     emitErr(res.err.code, res.err.message, opts);
@@ -364,11 +336,11 @@ async function main() {
 }
 
 main()
-  .then((code) => process.exit(code || 0))
+  .then((code) => { process.exitCode = code || 0; })
   .catch((e) => {
     const json = process.argv.includes('--json');
     const code = e.code || 'client_error';
     recordFailure(code, e.message);
     fmt.printErr(code, e.message, json);
-    process.exit(1);
+    process.exitCode = 1;
   });

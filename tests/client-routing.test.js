@@ -23,10 +23,10 @@ async function listen(t, onConnection) {
   return server.address().port;
 }
 
-async function registryFixture(t, name, target, mode = 'game') {
+async function registryFixture(t, name, target, mode = 'game', help = 'read a value') {
   const requests = [];
   let connections = 0;
-  const verb = { name, target, module: 'demo', help: 'read a value' };
+  const verb = { name, target, module: 'demo', help };
   const port = await listen(t, (sock) => {
     connections++;
     let buffer = '';
@@ -88,7 +88,39 @@ test('--editor and --game discover and execute against the selected registry', a
   assert.deepEqual(await command('verbs'), [game.verb]);
 });
 
-test('a running older addon gets an upgrade message before a duplicate launch', async (t) => {
+test('auto dispatch reuses the verified editor after one unsuccessful game probe', async (t) => {
+  const other = await registryFixture(t, 'other', 'auto', 'editor');
+  const editor = await registryFixture(t, 'demo read', 'auto', 'editor');
+  const command = await cliCommand(t, other.port, editor.port);
+  assert.deepEqual(await command('demo', 'read'), ['demo', 'read']);
+  assert.equal(other.connections, 1);
+  assert.equal(editor.connections, 3);
+  assert.deepEqual(editor.requests, ['verbs', '__gdli_run']);
+});
+
+test('large JSON results are written completely when the CLI is piped', async (t) => {
+  const selected = await registryFixture(t, 'read', 'auto', 'game', 'café'.repeat(50000));
+  const command = await cliCommand(t, selected.port, selected.port);
+  assert.deepEqual(await command('verbs'), [selected.verb]);
+});
+
+test('screenshot --diff --data includes the saved file details', async (t) => {
+  const bytes = Buffer.from('screenshot fixture');
+  const port = await listen(t, (socket) => socket.once('data', (line) => {
+    const { id, cmd } = JSON.parse(line);
+    const reply = cmd === 'verbs'
+      ? { data: [{ name: 'screenshot', target: 'auto' }] }
+      : { data: { format: 'png', width: 12, height: 8, b64: bytes.toString('base64') }, diff: {} };
+    socket.end(JSON.stringify({ id, ok: true, ...reply }) + '\n');
+  }));
+  const command = await cliCommand(t, port, port);
+  const dest = path.join(projects.get(t), 'capture.png');
+  assert.deepEqual(await command('screenshot', '--port', String(port), '--out', dest, '--diff', '--data'),
+    { path: dest, width: 12, height: 8 });
+  assert.deepEqual(await fs.readFile(dest), bytes);
+});
+
+test('launch and check both report a running older addon', async (t) => {
   const port = await listen(t, (socket) => {
     socket.once('data', (bytes) => {
       const request = JSON.parse(bytes);
@@ -98,10 +130,12 @@ test('a running older addon gets an upgrade message before a duplicate launch', 
     });
   });
   const command = await cliCommand(t, port, port);
-  await assert.rejects(command('launch', '--game', '--godot', process.execPath), (err) => {
-    assert.match(JSON.parse(err.stdout).error.message, /older GDLI addon.*gdli install/);
-    return true;
-  });
+  for (const verb of ['launch', 'check']) {
+    await assert.rejects(command(verb, '--game', '--godot', process.execPath), (err) => {
+      assert.match(JSON.parse(err.stdout).error.message, /older GDLI addon.*gdli install/);
+      return true;
+    });
+  }
   await assert.rejects(fs.stat(path.join(projects.get(t), '.gdli', 'launch-game.log')), { code: 'ENOENT' });
 });
 

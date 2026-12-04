@@ -3,16 +3,16 @@ const { randomUUID } = require('crypto');
 const { once } = require('events');
 const fs = require('fs');
 const path = require('path');
-const { setTimeout: delay } = require('timers/promises');
 const { send, identify, projectRoot } = require('./client');
 const { discover } = require('./discovery');
 const { currentSession, sessionDir, canonicalProject } = require('./sessions');
 const timing = require('./timing');
 const { terminateProcess, killTracked, withModeLock, readOwner, writeOwner, removeOwner, checkLegacy, isRunning } = require('./processes');
 
-const DEFAULT_GODOT =
-  process.env.GODOT_BIN ||
+const WINDOWS_GODOT =
   'C:\\Program Files (x86)\\Godot\\Godot_v4.7-stable_mono_win64\\Godot_v4.7-stable_mono_win64\\Godot_v4.7-stable_mono_win64.exe';
+const DEFAULT_GODOT = process.env.GODOT_BIN ||
+  (process.platform === 'win32' && fs.existsSync(WINDOWS_GODOT) ? WINDOWS_GODOT : 'godot');
 
 async function launch(opts) {
   const root = projectRoot(opts.cwd);
@@ -63,6 +63,8 @@ async function launchNew(root, mode, session, opts) {
   const portFile = path.join(dir, `${mode}-${launchId}.port`);
   fs.writeFileSync(portFile, '', { flag: 'wx' });
   let retainReservation = false;
+  let watcher;
+  let wake;
   try {
     const child = await startChild(godot, args, mode, logPath, launchId, session, opts.headless && opts.transient);
     const record = { project: canonicalProject(root), session, mode, launch_id: launchId, pid: child.pid, port: null };
@@ -73,6 +75,12 @@ async function launchNew(root, mode, session, opts) {
       throw error;
     }
     const tag = opts.headless ? `${mode} (headless)` : mode;
+    // Godot publishes its port as soon as it listens. Keep polling as a fallback
+    // for filesystems that don't deliver change notifications and for early exits.
+    try {
+      watcher = fs.watch(portFile, { persistent: false }, () => wake?.());
+      watcher.on('error', () => watcher.close());
+    } catch { /* polling still works */ }
     const deadline = Date.now() + 40000;
     while (Date.now() < deadline) {
       if (child.exitCode != null || child.signalCode != null) {
@@ -85,7 +93,11 @@ async function launchNew(root, mode, session, opts) {
         writeOwner(root, mode, session, { ...record, port });
         return { ...data, line: `launched ${tag} in session '${session}' pid=${child.pid} port=${port}`, ok: true, launched: true, reused: false };
       }
-      await delay(150);
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 150);
+        wake = () => { clearTimeout(timer); resolve(); };
+      });
+      wake = null;
     }
     if (opts.transient) {
       if (child.exitCode == null && child.signalCode == null) await terminateProcess(child.pid);
@@ -95,6 +107,7 @@ async function launchNew(root, mode, session, opts) {
     }
     return { line: `${tag} pid=${child.pid} did not confirm readiness within 40s (check ${logPath})`, ok: false };
   } finally {
+    watcher?.close();
     if (!retainReservation) fs.rmSync(portFile, { force: true });
   }
 }

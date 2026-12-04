@@ -57,7 +57,7 @@ The editor plugin and the game’s autoload listen on `127.0.0.1` when you use t
 
 The CLI finds the project’s port files in `.gdli/`. Most commands use the game when it is running and fall back to the open editor scene. Use `--game` or `--editor` to choose a mode, or `--port <number>` to send command discovery and execution to a specific local instance. Player input runs in the game. File commands and `scene save` normally go to the editor.
 
-You can start and stop a scene with Godot’s usual editor controls. To have GDLI start Godot, set `GODOT_BIN` to the full path of your Godot executable, or supply it with `--godot`. Keep the CLI and the project’s addon updated together. On launch, the addon must confirm its launch ID, process ID, mode, and port before the CLI reports readiness.
+You can start and stop a scene with Godot’s usual editor controls. GDLI can also launch the `godot` executable on your PATH. To select a particular installation, set `GODOT_BIN` to the full path of its executable or pass `--godot`. Keep the CLI and the project’s addon updated together. On launch, the addon must confirm its launch ID, process ID, mode, and port before the CLI reports readiness.
 
 | Task | Command |
 | --- | --- |

@@ -101,6 +101,8 @@ test('Godot only shuts down the identified session and preserves unsaved editor 
       await stopped(owned);
       assert.equal(Number(fs.readFileSync(manual.file)), manual.identity.port);
       assert.equal((await manual.command('inspect')).ok, true);
+      const invalidFormat = await manual.command('screenshot', { format: 'jpeg' });
+      assert.equal(invalidFormat.err?.code, 'bad_params');
     });
     await t.test('an editor child game inherits the session without the editor shutdown identity', async () => {
       const childGame = await start('editor-play', 'game', randomUUID(), { launchedMode: 'editor' });
@@ -113,6 +115,28 @@ test('Godot only shuts down the identified session and preserves unsaved editor 
       assert.equal((await editor.command('node get', { path: '.' })).ok, true);
       const reply = await editor.command('__gdli_shutdown', editor.identity);
       assert.deepEqual(reply.data, { ...editor.identity, shutdown_requested: true }, JSON.stringify(reply.err));
+      await stopped(editor);
+    });
+    await t.test('a headless game verb borrows the editor registry and cleans up its game', async () => {
+      const session = 'headless-routing';
+      const editor = await start(session, 'editor', randomUUID());
+      const sessions = path.join(root, '.gdli', 'sessions');
+      const original = fs.readdirSync(sessions).sort();
+      const cli = require.resolve('../addons/godot_agent_cli/cli/bin/gdli');
+      for (const [action, status] of [['ui_accept', 0], ['no_such_input_action', 1]]) {
+        const result = spawnSync(process.execPath, [cli, 'act', action, '--headless', '--json'], {
+          cwd: root, env: { ...process.env, GODOT_BIN: engine, GDLI_SESSION: session },
+          encoding: 'utf8', windowsHide: true, timeout: 20000,
+        });
+        assert.equal(result.status, status, result.stdout + result.stderr);
+        const reply = JSON.parse(result.stdout);
+        assert.equal(reply.ok, status === 0);
+        if (status === 1) assert.equal(reply.error.code, 'bad_params');
+        assert.deepEqual(fs.readdirSync(sessions).sort(), original);
+        assert.equal(fs.existsSync(path.join(sessions, session, 'game.owner.json')), false);
+      }
+      assert.equal((await editor.command('__gdli_ready')).data.pid, editor.identity.pid);
+      assert.equal((await editor.command('__gdli_shutdown', editor.identity)).ok, true);
       await stopped(editor);
     });
     await t.test('a dirty editor keeps its open scene and original file', async () => {
