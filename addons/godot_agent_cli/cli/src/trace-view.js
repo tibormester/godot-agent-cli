@@ -1,4 +1,7 @@
 // Static HTML: native disclosures and fragment links also work in an offline file.
+const { aliasFor } = require('./trace-alias');
+const { duration, rowCommand, rowOutcome, hasDuration, short, burstPurpose, contextStatus, excerptLabel } = require('./trace-report');
+
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 }
@@ -10,37 +13,70 @@ function counts(entries) {
   return labels.join(', ');
 }
 
-function table(headers, rows) {
-  const head = headers.map(name => `<th>${esc(name)}</th>`).join('');
-  const body = rows.map(row => `<tr>${row.map(cell => `<td>${esc(cell)}</td>`).join('')}</tr>`).join('');
-  return `<div class="scroll"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+function aliasLabel(id) {
+  return `<code title="${esc(id)}">${esc(aliasFor(id))}</code>`;
+}
+
+function commandCell(e, legacy) {
+  const command = legacy ? e.verb : rowCommand(e);
+  const preview = short(command, 100);
+  if (preview === command) return '<code>' + esc(command) + '</code>';
+  return `<details class="long-command"><summary title="Show complete command"><code>${esc(preview)}</code></summary><code class="complete">${esc(command)}</code></details>`;
+}
+
+function eventTable(burst, events) {
+  const base = Date.parse(burst.at);
+  const legacy = events.length && events.every(e => !e.command);
+  let lastIntent;
+  const body = events.map(e => {
+    const target = ['game', 'editor', 'both'].includes(e.target) ? e.target : 'auto';
+    const latency = e.durationMs < 10 ? 'under10' : e.durationMs < 100 ? 'under100' : e.durationMs < 1000 ? 'under1000' : 'over1000';
+    const elapsed = hasDuration(e) ? `<span class="latency ${latency}" title="${e.durationMs} ms">${duration(e.durationMs)}</span>` : '<span title="Duration unknown">—</span>';
+    const outcome = e.outcome === 'error' ? ' class="error"' : '';
+    const mixed = burst.intents && (burst.intents.length > 1 || burst.labeledCalls < burst.count);
+    const intent = mixed && e.intent !== lastIntent ? `<div class="intent">${esc(e.intent || 'Untagged')}</div>` : '';
+    lastIntent = e.intent;
+    return `<tr><td class="elapsed">+${duration(Date.parse(e.at) - base)}</td><td class="invocation">${intent}${commandCell(e, legacy)}</td>
+      <td><span class="target ${target}">${esc(e.target)}</span></td><td>${elapsed}</td><td${outcome}>${esc(rowOutcome(e))}</td></tr>`;
+  }).join('');
+  return `${legacy ? '<p class="meta">This recording contains command names only. Arguments are unavailable.</p>' : ''}<div class="scroll"><table class="calls"><thead><tr><th>Elapsed</th><th>Command</th><th>Target</th><th>Duration</th><th>Result</th></tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
+function transcript(context, burstId) {
+  if (!context) return '';
+  const label = 'Codex transcript' + (burstId ? ' · ' + esc(aliasFor(burstId)) : '') + ' · ' + esc(contextStatus(context));
+  if (!context.matched) return `<p class="meta">${label}</p>`;
+  const evidence = context.evidence.map(item => `<li><b>${esc(excerptLabel(item))}</b> ${esc(item.text)}</li>`).join('');
+  return `<details class="transcript"><summary>${label}</summary><p>${esc(context.summary)}</p><ul>${evidence}</ul></details>`;
+}
+
+function savedContext(entry) {
+  return (entry.codexContext || []).map(saved => transcript(saved.context, saved.burstId)).join('');
 }
 
 function renderHtml(report, findings = [], options = {}, matching, eventsFor) {
   const selectedIds = new Set(report.bursts.map(b => b.id));
   const availableIds = new Set(matching.map(b => b.id));
   function burstLink(id) {
-    return availableIds.has(id) ? `<a href="#${esc(id)}">${esc(id)}</a>` : `<code>${esc(id)}</code>`;
+    return availableIds.has(id) ? `<a href="#${esc(id)}">${aliasLabel(id)}</a>` : aliasLabel(id);
   }
   function references(packetId, ids = []) {
     if (!packetId && !ids.length) return '';
     const exactSnapshot = packetId === options.packetId;
-    const links = ids.map(id => exactSnapshot ? burstLink(id) : `<code>${esc(id)}</code>`).join(' · ');
-    const command = 'gdli traces report' + (packetId ? ' --packet ' + packetId : '') + (ids.length ? ' --expand ' + ids.join(',') : '');
-    return `<p class="refs">Evidence ${esc(packetId || '')} ${links}</p><code class="command">${esc(command)}</code>`;
+    const links = ids.map(id => exactSnapshot ? burstLink(id) : aliasLabel(id)).join(' · ');
+    const command = 'gdli traces report' + (packetId ? ' --packet ' + aliasFor(packetId) : '') + (ids.length ? ' --expand ' + ids.map(aliasFor).join(',') : '');
+    return `<p class="refs">Evidence ${packetId ? aliasLabel(packetId) : ''} ${links}</p><code class="command">${esc(command)}</code>`;
   }
   function burstDetail(b) {
-    const events = eventsFor(b).map(e => [
-      e.at, [e.verb, e.evalMode].filter(Boolean).join(' · '), e.target,
-      [e.outcome, e.stage, e.code].filter(Boolean).join(' · '), e.durationMs, e.toolCallId || '—', e.id
-    ]);
-    const details = table(['Start (UTC)', 'Command', 'Target', 'Result', 'ms', 'Shell call', 'Event'], events);
-    const evidenceScope = options.packetId ? ' --packet ' + options.packetId : ' --source ' + report.source;
+    const events = eventsFor(b);
+    const evidenceScope = options.packetId ? ' --packet ' + aliasFor(options.packetId) : ' --source ' + report.source;
     const filter = report.outcome ? `<p>${events.length} of ${b.count} rows match ${esc(report.outcome)}.</p>
-      <code class="command">gdli traces show ${esc(b.id)}${esc(evidenceScope)} --rows ${b.count}</code>` : '';
-    return `<details class="burst"${b.events ? ' open' : ''}><summary><code>${esc(b.id)}</code><b>${counts(b.verbs)}</b><span>${b.count} calls · ${counts(b.targets)}</span><span>${counts(b.outcomes)}</span></summary>
-      <div id="${esc(b.id)}" class="body"><p>${esc(b.at)} · ${esc(b.durationMs)} ms · ${esc(b.source)} · chat <code>${esc(b.threadId || 'unattributed')}</code></p>
-      ${filter}${details}</div></details>`;
+      <code class="command">gdli traces show ${esc(b.alias)}${esc(evidenceScope)} --rows ${b.count}</code>` : '';
+    const purpose = burstPurpose(b);
+    return `<details class="burst"${b.events ? ' open' : ''}><summary><b>${purpose ? esc(purpose) : counts(b.verbs)}</b> ${aliasLabel(b.id)} <span>${b.count} calls · ${counts(b.targets)}</span> <span>${counts(b.outcomes)}</span>${purpose ? '<span class="mix">' + counts(b.verbs) + '</span>' : ''}</summary>
+      <div id="${esc(b.id)}" class="body"><p><time datetime="${esc(b.at)}">${esc(b.at)}</time> · ${duration(b.durationMs)} · ${esc(b.source)} · chat ${b.threadId ? aliasLabel(b.threadId) : 'unattributed'}</p>
+      ${b.intents?.length === 1 && b.labeledCalls === b.count && purpose !== b.intents[0] ? '<p>Intent · ' + esc(b.intents[0]) + '</p>' : ''}
+      ${transcript(b.context)}${filter}${eventTable(b, events)}</div></details>`;
   }
   const patterns = report.patterns.map(p => `<article><b>${esc(p.label)}</b><span>${p.burstCount} bursts · ${p.threadCount} known chats</span><div>${p.examples.map(burstLink).join(' · ')}</div></article>`).join('');
   const findingRows = findings.map(f => {
@@ -50,10 +86,10 @@ function renderHtml(report, findings = [], options = {}, matching, eventsFor) {
     const lead = [correction, latest !== correction && latest].filter(Boolean).map(r =>
       `<span class="meta">${esc(r.kind)} · ${esc(r.note?.slice(0, 120))}</span>`).join(' ');
     const history = revisions.map(r => `<article><b>${esc(r.kind)}</b><span>${esc(r.at)} ${esc(r.by)}</span><p>${esc(r.note)}</p>
-      ${r.packetId || r.burstIds?.length ? references(r.packetId || f.packetId, r.burstIds) : ''}</article>`).join('');
-    return `<details><summary><code>${esc(f.id)}</code> <b>${esc(f.claim)}</b> ${lead}</summary><div class="body"><p>${esc(f.at)} ${esc(f.by)}</p>
-      ${f.note ? '<p>' + esc(f.note) + '</p>' : ''}${references(f.packetId, f.burstIds)}${history}
-      <p>Append a correction in the project and regenerate this report.</p><code class="command">gdli traces correct ${esc(f.id)} --note "Your correction"</code></div></details>`;
+      ${r.packetId || r.burstIds?.length ? references(r.packetId || f.packetId, r.burstIds) : ''}${savedContext(r)}</article>`).join('');
+    return `<details><summary>${aliasLabel(f.id)} <b>${esc(f.claim)}</b> ${lead}</summary><div class="body"><p>${esc(f.at)} ${esc(f.by)}</p>
+      ${f.note ? '<p>' + esc(f.note) + '</p>' : ''}${references(f.packetId, f.burstIds)}${savedContext(f)}${history}
+      <p>Append a correction in the project and regenerate this report.</p><code class="command">gdli traces correct ${esc(aliasFor(f.id))} --note "Your correction"</code></div></details>`;
   }).join('');
   const weeks = (report.trends || []).map(w => `<tr><td>${w.week}</td><td>${w.calls}</td><td>${w.threads}</td><td>${w.unattributed}</td>
     <td>${w.errors} (${w.errorRate == null ? 'n/a' : (100 * w.errorRate).toFixed(1) + '%'})</td><td>${w.unknown}</td><td>${counts(w.evalModes) || '—'}</td><td>${counts(w.verbOrigins)}</td></tr>`).join('');
@@ -79,15 +115,38 @@ function renderHtml(report, findings = [], options = {}, matching, eventsFor) {
     summary:focus-visible,a:focus-visible { outline:2px solid #126143 }
     summary>* { margin-right:.9rem }
     .body { margin:.75rem 0 0; padding:.5rem 1rem .8rem; border-left:3px solid #a2b8ac; overflow-wrap:anywhere }
+    .burst summary .mix { display:block; margin:.15rem 0 0 1rem; font-size:.88rem }
     table { width:100%; border-collapse:collapse; font-size:.85rem }
     .scroll { overflow-x:auto }
     th,td { text-align:left; border-bottom:1px solid #c9d4cd; white-space:nowrap; padding:.5rem }
     th { background:#e6ebe5 }
+    .calls td { vertical-align:top; font-variant-numeric:tabular-nums }
+    .calls .invocation { width:100%; min-width:12rem; white-space:normal; overflow-wrap:anywhere }
+    .invocation code { font-size:.93em; white-space:pre-wrap }
+    .long-command { padding:0; border:0 }
+    .long-command summary { padding:0 }
+    .long-command summary code { margin:0 }
+    .complete { display:block; padding:.5rem .65rem; margin-top:.35rem; background:#e9ede9 }
+    .elapsed,.intent { color:#4c6258 }
+    .intent { padding-bottom:.2rem; font-style:italic }
+    .target,.latency { display:inline-block; border-radius:.25rem; padding:0 .4rem; font-size:.93em }
+    .target.game { color:#154e88; background:#dbeafe }
+    .target.editor { color:#873f09; background:#ffead4 }
+    .target.both { color:#64309a; background:#eee1fa }
+    .target.auto { color:#424d52; background:#e6e9eb }
+    .under10 { color:#175844; background:#dbeee3 }
+    .under100 { color:#234e77; background:#deebf4 }
+    .under1000 { color:#794008; background:#fbeacd }
+    .over1000 { color:#852b36; background:#f6dce0 }
+    .error { color:#852b36; font-weight:600 }
+    .transcript { margin:.5rem 0; padding:.4rem; background:#eff2ee }
+    .transcript li { margin:.4rem 0; white-space:pre-wrap }
     .command { display:block; white-space:pre-wrap }
     article p { white-space:pre-wrap }
     .earlier { margin-top:1rem }
     </style></head><body><main><header><h1>GDLI trace report</h1><div>Calls ${s.calls} · Bursts ${s.bursts} · Known chats ${s.threads}</div>
-    <p class="meta">${esc(report.source)}${options.packetId ? ' · packet ' + esc(options.packetId) : ''}${report.thread ? ' · chat ' + esc(report.thread) : ''}${report.focus ? ' · pattern ' + esc(report.focus) : ''} · ${s.unattributed} calls without chat ID</p>
+    <p class="meta">${esc(report.source)}${options.packetId ? ' · packet ' + aliasLabel(options.packetId) : ''}${report.thread ? ' · chat ' + aliasLabel(report.thread) : ''}${report.focus ? ' · pattern ' + aliasLabel(report.focus) : ''} · ${s.unattributed} calls without chat ID</p>
+    ${matching.some(b => b.threadId && !b.context) ? '<p class="meta">Include linked Codex context with <code>gdli traces view --context' + (options.packetId ? ' --packet ' + esc(aliasFor(options.packetId)) : ' --source ' + esc(report.source)) + '</code>.</p>' : ''}
     ${Object.keys(s.evalModes).length ? '<div>Eval modes · ' + counts(s.evalModes) + '</div>' : ''}</header>
     ${weeks ? '<section><h2>Weekly trends</h2><div class="scroll"><table><thead><tr><th>Week (UTC)</th><th>Calls</th><th>Known chats</th><th>Unattributed calls</th><th>Errors (% completed)</th><th>Unknown outcomes</th><th>Eval modes</th><th>Verb origin</th></tr></thead><tbody>' + weeks + '</tbody></table></div></section>' : ''}
     ${patterns ? '<section><h2>Recurring patterns</h2>' + patterns + '</section>' : ''}

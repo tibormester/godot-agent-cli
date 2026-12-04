@@ -7,6 +7,8 @@ description: Use when developing or debugging a Godot project with GDLI. Inspect
 
 Run commands from the Godot project directory. Use `gdli status` to see which processes are available. When a server is running, `gdli verbs` lists the commands enabled for the project and `gdli help <verb>` shows a command's arguments.
 
+When tracing a run, put its purpose on the first command, e.g. `gdli --intent "Find which control consumes the inventory click" inspect --game --ui`. Later calls in the same chat and playtest inherit the label. Update it when the question changes.
+
 ## Choose a session
 
 | Task | Command |

@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto');
+const { aliasFor, resolveAlias } = require('./trace-alias');
 
 const IDLE_MS = 60_000;
 const SOURCES = ['development', 'test', 'review', 'experiment'];
@@ -22,8 +23,8 @@ function chronological(a, b) { return start(a) - start(b) || a.id.localeCompare(
 // Only project the recorder's metadata. Future fields need an explicit opt-in here.
 function displayEvent(e) {
   const value = {at: new Date(start(e)).toISOString(), durationMs: e.durationMs};
-  for (const key of ['id', 'threadId', 'toolCallId', 'source', 'verb', 'verbOrigin', 'cliVersion', 'target', 'outcome', 'stage', 'code', 'evalMode']) {
-    if (typeof e[key] === 'string') value[key] = e[key].replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
+  for (const key of ['id', 'threadId', 'toolCallId', 'source', 'verb', 'verbOrigin', 'cliVersion', 'target', 'outcome', 'stage', 'code', 'evalMode', 'command', 'intent']) {
+    if (typeof e[key] === 'string') value[key] = e[key].replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' ');
   }
   return value;
 }
@@ -39,9 +40,23 @@ function makeBurst(events, id) {
     verbs: countBy(events.map(e => e.verb)), targets: countBy(events.map(e => e.target)),
     outcomes: countBy(events.map(e => e.outcome)), evalModes: countBy(events.map(e => e.evalMode).filter(Boolean))
   };
+  burst.alias = aliasFor(burst.id);
+  const intents = events.map(e => e.intent).filter(Boolean);
+  if (intents.length) {
+    burst.intents = [...new Set(intents)];
+    burst.labeledCalls = intents.length;
+  }
   Object.defineProperty(burst, 'eventIds', {value: events.map(e => e.id)});
   Object.defineProperty(burst, 'toJSON', {value() {
     const output = {...this};
+    if (!this.events && this.context) {
+      const {evidence, ...summary} = this.context;
+      output.context = summary;
+    }
+    if (!this.events && this.intents?.length > 2) {
+      output.intents = this.intents.slice(0, 2);
+      output.additionalIntents = this.intents.length - 2;
+    }
     const verbs = Object.entries(this.verbs);
     if (verbs.length > 6) {
       output.verbs = Object.fromEntries(verbs.slice(0, 6));
@@ -159,7 +174,7 @@ function findPatterns(bursts) {
     b.threads.size - a.threads.size || b.bursts.size - a.bursts.size || a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id)
   ).map(p => {
     const ids = [...p.bursts];
-    const result = {id: p.id, kind: p.kind, label: p.label, eventCount: p.hits, burstCount: ids.length,
+    const result = {id: p.id, alias: aliasFor(p.id), kind: p.kind, label: p.label, eventCount: p.hits, burstCount: ids.length,
       threadCount: p.threads.size, examples: ids.slice(-3)};
     Object.defineProperty(result, 'burstIds', {value: ids});
     return result;
@@ -189,19 +204,16 @@ function buildReport(events, options = {}) {
   filtered.sort(chronological);
   const all = options.groups ? frozenBursts(filtered, options.groups) : groupBursts(filtered);
   const patterns = findPatterns(all);
-  const focus = options.focus ? patterns.find(p => p.id === options.focus) : undefined;
-  if (options.focus && !focus) throw new Error('Unknown pattern in this selection: ' + options.focus);
+  const focusId = options.focus && resolveAlias(options.focus, patterns.map(p => p.id), 'pattern in this selection');
+  const focus = focusId && patterns.find(p => p.id === focusId);
   const focusedIds = focus && new Set(focus.burstIds);
   const matching = focusedIds ? all.filter(b => focusedIds.has(b.id)) : all;
-  const expand = new Set(options.expand || []);
-  const exclude = new Set(options.exclude || []);
-  const hide = new Set(options.hide || []);
-  const known = new Set(matching.map(b => b.id));
-  for (const id of [...expand, ...exclude, ...hide]) {
-    if (!known.has(id)) throw new Error('Unknown burst in this selection: ' + id);
-  }
-  const only = new Set(options.only || []);
-  for (const id of only) if (!known.has(id)) throw new Error('Unknown burst in this selection: ' + id);
+  const known = matching.map(b => b.id);
+  const selection = values => new Set((values || []).map(value => resolveAlias(value, known, 'burst in this selection')));
+  const expand = selection(options.expand);
+  const exclude = selection(options.exclude);
+  const hide = selection(options.hide);
+  const only = selection(options.only);
   const available = matching.filter(b => !hide.has(b.id) && (!only.size || only.has(b.id)));
   const recent = new Set(available.slice(-limit).map(b => b.id));
   const bursts = available.filter(b => recent.has(b.id) || expand.has(b.id) || only.has(b.id));
@@ -225,6 +237,7 @@ function buildReport(events, options = {}) {
     omitted: available.length - bursts.length
   };
   if (options.trends) report.trends = weeklyTrends(selected);
+  if (options.fullCommands) report.fullCommands = true;
   Object.defineProperty(report, 'allPatterns', {value: patterns});
   report[archive] = available;
   return report;
@@ -235,6 +248,10 @@ function eventRows(burst, outcome) {
   return outcome ? events.filter(e => e.outcome === outcome) : events;
 }
 
+function reportBursts(report, includeEarlier = false) {
+  return includeEarlier && report[archive] ? report[archive] : report.bursts;
+}
+
 function mix(counts, max = 4) {
   const entries = Object.entries(counts);
   const fields = entries.slice(0, max).map(([name, n]) => n === 1 ? name : `${name} ×${n}`);
@@ -242,8 +259,54 @@ function mix(counts, max = 4) {
   return fields.join(', ');
 }
 
+// Preserve millisecond differences even when two adjacent calls begin minutes into a burst.
 function duration(ms) {
-  return ms < 1000 ? ms + 'ms' : (ms / 1000).toFixed(ms < 10_000 ? 1 : 0) + 's';
+  if (ms < 1000) return ms + 'ms';
+  const hours = Math.floor(ms / 3_600_000);
+  const minutes = Math.floor(ms / 60_000) % 60;
+  const seconds = +(ms % 60_000 / 1000).toFixed(3);
+  const parts = [];
+  if (hours) parts.push(hours + 'h');
+  if (minutes) parts.push(minutes + 'm');
+  if (seconds || !parts.length) parts.push(seconds + 's');
+  return parts.join(' ');
+}
+
+function short(value, max) {
+  return value.length > max ? value.slice(0, max - 1) + '…' : value;
+}
+
+function rowCommand(e) {
+  return e.command || (e.verb + ' · arguments unavailable');
+}
+
+function rowOutcome(e) {
+  return (e.outcome === 'ok' ? ['ok'] : [e.outcome, e.stage, e.code]).filter(Boolean).join(' · ');
+}
+
+function hasDuration(e) {
+  return !(e.outcome === 'unknown' && e.durationMs === 0);
+}
+
+function burstPurpose(b) {
+  if (b.intents?.length) {
+    const detail = [];
+    if (b.intents.length > 1) detail.push('+' + (b.intents.length - 1) + ' more');
+    if (b.labeledCalls < b.count) detail.push(b.labeledCalls + '/' + b.count + ' calls tagged');
+    return short(b.intents[0], 110) + (detail.length ? ' (' + detail.join(', ') + ')' : '');
+  }
+  if (b.context?.matched) return 'Codex · ' + short(b.context.summary, 110);
+  return '';
+}
+
+function contextStatus(c) {
+  const prefix = c.matched ? `${c.matched}/${c.calls} tool calls linked` : c.summary;
+  return prefix + (c.reason ? ' · ' + c.reason : '');
+}
+
+function excerptLabel(item) {
+  const label = {request: 'User request', commentary: 'Earlier agent update', tool: 'Tool', response: 'Following agent update'}[item.kind] || 'Transcript';
+  return label + (Number.isInteger(item.line) ? ' · line ' + item.line : '');
 }
 
 function renderText(report) {
@@ -254,24 +317,41 @@ function renderText(report) {
     const rate = w.errorRate == null ? 'n/a' : (w.errorRate * 100).toFixed(1) + '%';
     lines.push(`Week ${w.week} UTC  ${w.calls} calls · ${w.threads} chats · ${w.unattributed} unattributed · ${w.errors} errors (${rate} of completed) · ${w.unknown} unknown · eval ${mix(w.evalModes) || 'none'} · origin ${mix(w.verbOrigins)}`);
   }
-  for (const p of report.patterns) lines.push(`${p.id}  ${p.label}  | ${p.burstCount} bursts, ${p.threadCount} known chats  | ${p.examples.join(',')}`);
+  for (const p of report.patterns) lines.push(`${p.alias}  ${p.label}  | ${p.burstCount} bursts, ${p.threadCount} known chats  | ${p.examples.map(aliasFor).join(',')}`);
+  let clipped = false;
   for (const b of report.bursts) {
-    lines.push(`${b.id}  ${duration(b.durationMs)}  ${b.count} calls  | ${mix(b.verbs)}  | ${mix(b.targets)}  | ${mix(b.outcomes)}`);
+    const purpose = burstPurpose(b);
+    lines.push(`${b.alias}  ${b.at}  ${duration(b.durationMs)}  ${b.count} calls${purpose ? '  | ' + purpose : ''}  | ${mix(b.verbs)}  | ${mix(b.targets)}  | ${mix(b.outcomes)}`);
+    if (b.context && !b.context.matched) lines.push('  Codex · ' + contextStatus(b.context));
     if (b.events) {
       const p = b.eventPage;
       const match = report.outcome || 'all outcomes';
       const next = p.nextOffset === null ? '' : ` · next --offset ${p.nextOffset}`;
-      lines.push(`  chat=${b.threadId || '?'} · ${b.events.length} of ${p.matched} rows (${match}) · offset ${p.offset}${next}`);
+      lines.push(`  chat=${b.threadId ? aliasFor(b.threadId) : '?'} · ${b.events.length} of ${p.matched} rows (${match}) · offset ${p.offset}${next}`);
+      if (b.intents?.length === 1 && b.labeledCalls === b.count && purpose !== b.intents[0]) lines.push('  Intent · ' + b.intents[0]);
+      if (b.context?.matched) {
+        lines.push('  Codex transcript · ' + contextStatus(b.context));
+        for (const item of b.context.evidence) lines.push('    ' + excerptLabel(item) + ' · ' + item.text);
+      }
     }
-    for (const e of b.events || []) lines.push(`  ${e.at}  ${e.id}  ${e.verb}  ${e.target}  ${e.outcome}  ${e.stage || ''} ${e.code || ''}  ${duration(e.durationMs)}  shell=${e.toolCallId || '?'}`.trimEnd());
+    let lastIntent;
+    for (const e of b.events || []) {
+      if (b.intents && (b.intents.length > 1 || b.labeledCalls < b.count) && e.intent !== lastIntent) lines.push('  Intent · ' + (e.intent || 'untagged'));
+      lastIntent = e.intent;
+      const command = rowCommand(e);
+      const shown = report.fullCommands ? command : short(command, 140);
+      if (shown !== command) clipped = true;
+      lines.push(`  +${duration(start(e) - start(b))}  ${shown}  | ${e.target} · ${hasDuration(e) ? duration(e.durationMs) : 'duration unknown'} · ${rowOutcome(e)}`);
+    }
   }
+  if (clipped) lines.push('Show complete commands on this page with --full-commands');
   if (report.omitted) lines.push(`${report.omitted} earlier bursts omitted · increase --limit to list more`);
-  if (report.bursts.some(b => !b.events)) lines.push('Drill down with --expand B-id[,B-id]' + (report.patterns.length ? ' or --focus P-id' : ''));
+  if (report.bursts.some(b => !b.events)) lines.push('Drill down with --expand burst-name[,burst-name]' + (report.patterns.length ? ' or --focus pattern-name' : ''));
   return lines.join('\n');
 }
 
 function renderHtml(report, findings, options) {
-  return require('./trace-view').renderHtml(report, findings, options, report[archive] || report.bursts, b => eventRows(b, report.outcome));
+  return require('./trace-view').renderHtml(report, findings, options, reportBursts(report, true), b => eventRows(b, report.outcome));
 }
 
-module.exports = { buildReport, renderText, renderHtml };
+module.exports = { buildReport, renderText, renderHtml, reportBursts, duration, rowCommand, rowOutcome, hasDuration, short, burstPurpose, contextStatus, excerptLabel };

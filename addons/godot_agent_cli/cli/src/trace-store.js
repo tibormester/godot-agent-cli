@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
+const { currentSession } = require('./sessions');
 
 const RETENTION_DAYS = 30;
 const DATE_DIR = /^\d{4}-\d\d-\d\d$/;
@@ -46,6 +47,15 @@ function pruneExpired(eventsDir) {
       if (!['ENOTEMPTY', 'ENOENT'].includes(error.code)) throw error;
     }
   }
+  const intents = path.join(path.dirname(eventsDir), 'intents');
+  if (fs.existsSync(intents)) {
+    for (const name of fs.readdirSync(intents)) {
+      if (!/^[0-9a-f]{64}\.json(?:\.[0-9a-f-]{36}\.tmp)?$/.test(name)) continue;
+      const file = path.join(intents, name);
+      const stat = fs.statSync(file, { throwIfNoEntry: false });
+      if (stat && stat.mtime.toISOString().slice(0, 10) < cutoff) fs.rmSync(file, { force: true });
+    }
+  }
 }
 
 function publish(file, event) {
@@ -58,7 +68,64 @@ function safeId(value) {
   return /^[A-Za-z0-9_.:-]{1,160}$/.test(value || '') ? value : undefined;
 }
 
-function start(root, verb) {
+// Node receives arguments after the shell has expanded them. JSON quoting preserves spaces,
+// empty strings, escapes and newlines in a single display line without implying a shell dialect.
+function displayCommand(args) {
+  const secret = /^--(?:password|passwd|secret|token|api[-_]?key|(?:access|refresh|auth)[-_]?token|client[-_]?secret)(=|$)/i;
+  const words = ['gdli'];
+  let maskNext = false;
+  for (let value of args) {
+    if (maskNext) {
+      value = '[redacted]';
+      maskNext = false;
+    } else {
+      const match = secret.exec(value);
+      if (match?.[1] === '=') value = match[0] + '[redacted]';
+      else if (match) maskNext = true;
+    }
+    words.push(/^[a-zA-Z0-9@%_+:,./=[\]-]+$/.test(value) ? value : JSON.stringify(value));
+  }
+  return words.join(' ');
+}
+
+// Only a known chat or an explicitly named playtest can carry intent across processes.
+// The file stores a pointer. Its cited event already contains the purpose and expires normally.
+function intentFile(root, event) {
+  const session = currentSession();
+  if (!event.threadId && session === 'default') return;
+  const scope = JSON.stringify([event.source, event.threadId || '', session]);
+  return path.join(traceDir(root), 'intents', createHash('sha256').update(scope).digest('hex') + '.json');
+}
+
+function inheritedIntent(root, file) {
+  if (!file) return;
+  try {
+    const { day, event } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!DATE_DIR.test(day) || day < cutoffDay() || !EVENT_FILE.test(event)) return;
+    const stored = JSON.parse(fs.readFileSync(path.join(traceDir(root), 'events', day, event), 'utf8'));
+    if (typeof stored.intent === 'string') return stored.intent;
+  } catch { /* A missing or expired run simply has no known intent. */ }
+}
+
+function setIntent(trace, intent, newRun) {
+  if (!trace || (intent === undefined && !newRun)) return;
+  trace.event.intent = intent || undefined;
+  try {
+    // Republish the start so the tag survives interruption even before Godot replies.
+    publish(trace.file, trace.event);
+    if (!trace.scope) return;
+    if (!intent) {
+      fs.rmSync(trace.scope, { force: true });
+      return;
+    }
+    fs.mkdirSync(path.dirname(trace.scope), { recursive: true });
+    const tmp = trace.scope + '.' + trace.event.id + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({day: trace.event.at.slice(0, 10), event: path.basename(trace.file)}), { mode: 0o600 });
+    try { fs.renameSync(tmp, trace.scope); } finally { fs.rmSync(tmp, { force: true }); }
+  } catch { /* The current call still keeps its explicit intent in memory. */ }
+}
+
+function start(root, verb, args) {
   try {
     if (!status(root).enabled) return null;
     const at = new Date().toISOString();
@@ -73,6 +140,10 @@ function start(root, verb) {
       source: SOURCES.has(process.env.GDLI_TRACE_SOURCE) ? process.env.GDLI_TRACE_SOURCE : 'development',
       verb, target: 'auto', outcome: 'unknown', stage: 'start', code: null,
     };
+    if (args) event.command = displayCommand(args);
+    let scope;
+    try { scope = intentFile(root, event); } catch { /* Still record invalid session selections. */ }
+    event.intent = inheritedIntent(root, scope);
     const file = path.join(day, id + '.json');
     const started = performance.now();
     publish(file, event);
@@ -81,7 +152,7 @@ function start(root, verb) {
       try { pruneExpired(events); } catch { /* A busy old bucket must not lose this event's outcome. */ }
     }
     event.stage = 'parse';
-    return { event, file, started };
+    return { event, file, started, scope };
   } catch {
     return null; // Observability must not interrupt gameplay or alter CLI output.
   }
@@ -119,4 +190,4 @@ function readEvents(root) {
   return rows.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
 }
 
-module.exports = { readEvents, setEnabled, status, start, finish };
+module.exports = { readEvents, setEnabled, status, start, setIntent, finish };

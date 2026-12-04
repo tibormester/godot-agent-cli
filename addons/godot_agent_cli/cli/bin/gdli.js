@@ -15,9 +15,12 @@ const traceStore = require('../src/trace-store');
 const META_VERBS = new Set(['launch', 'status', 'kill', 'check', 'install', 'help', 'verbs']);
 
 const RAW_ARGS = process.argv.slice(2);
-const GLOBAL_VALUES = new Set(['--port', '--scene', '--godot', '--timeout', '--timewarning']);
-// Only registered verbs and known CLI names can enter metadata. An unknown token
-// might be a path, script body, or credential pasted in the wrong position.
+const GLOBAL_VALUES = new Set(['--port', '--scene', '--godot', '--timeout', '--timewarning', '--intent']);
+// These server switches accept another flag immediately after them. --diff optionally
+// consumes a mark name, but a token beginning with "--" cannot be a mark here.
+const SERVER_SWITCHES = new Set(['--diff', '--ui', '--nodes', '--full', '--list', '--main',
+  '--hold', '--release', '--clear', '--submit']);
+// Verb names are a low-cardinality grouping key. Unrecognized input stays in the command display.
 const KNOWN_HEADS = new Set([...META_VERBS, 'eval', 'inspect', 'click', 'drag', 'screenshot']);
 const commandIndex = (() => {
   for (let i = 0; i < RAW_ARGS.length; i++) {
@@ -103,8 +106,24 @@ function targetForPort(port) {
 function parseGlobals(argv) {
   const opts = { json: false, data: false, game: false, editor: false, all: false, port: null, godot: null, scene: null, inEditor: false, headless: false, timeoutMs: null, warningMs: null };
   const rest = [];
+  let afterServerFlag = false;
+  let parseIntent = true;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === '--') parseIntent = false;
+    // A project-defined option can take any string, even the literal "--intent".
+    // --intent=text or prefixing the verb makes the operator's annotation unambiguous.
+    if (parseIntent && (a.startsWith('--intent=') || (a === '--intent' && !afterServerFlag))) {
+      const value = a === '--intent' ? argv[++i] : a.slice('--intent='.length);
+      if (value === undefined || (a === '--intent' && value.startsWith('--'))) {
+        throw clientErr('--intent expects a short description (use --intent= to clear)');
+      }
+      opts.intent = value.replace(/\s+/g, ' ').trim();
+      if (opts.intent.length > 240) throw clientErr('--intent accepts up to 240 characters');
+      afterServerFlag = false;
+      continue;
+    }
+    afterServerFlag = false;
     switch (a) {
       case '--json': opts.json = true; break;
       case '--data': opts.data = true; break;
@@ -127,7 +146,9 @@ function parseGlobals(argv) {
       case '--timeout': opts.timeoutMs = timing.parseDurationMs(argv[++i], '--timeout'); break;
       case '--timewarning': opts.warningMs = timing.parseDurationMs(argv[++i], '--timewarning'); break;
       case '--help': case '-h': rest.unshift('help'); break;
-      default: rest.push(a);
+      default:
+        rest.push(a);
+        afterServerFlag = a.startsWith('--') && !a.includes('=') && !SERVER_SWITCHES.has(a);
     }
   }
   return { opts, rest };
@@ -346,11 +367,12 @@ async function main() {
   }
   const initial = RAW_ARGS[commandIndex];
   const verb = KNOWN_HEADS.has(initial) ? initial : 'unknown';
-  if (process.env.GDLI_TRACE !== '0') trace = traceStore.start(projectRoot(), verb);
+  if (process.env.GDLI_TRACE !== '0') trace = traceStore.start(projectRoot(), verb, RAW_ARGS);
   currentSession(); // Reject an invalid playtest selection before touching instance files or a listener.
-  const { opts, rest } = parseGlobals(process.argv.slice(2));
+  const { opts, rest } = parseGlobals(RAW_ARGS);
 
   if (rest.length === 0) {
+    traceStore.setIntent(trace, opts.intent, false);
     noteVerb('help', []);
     note('local', 'local');
     fmt.printLine(fmt.STATIC_USAGE, opts.json, { usage: 'offline' });
@@ -365,6 +387,7 @@ async function main() {
     emitErr('client_error', '--all/--both only applies to kill', opts);
     return 1;
   }
+  traceStore.setIntent(trace, opts.intent, head === 'launch');
 
   if (head === 'help') return handleHelp(rest.slice(1), opts);
   if (head === 'verbs') return handleVerbs(opts);

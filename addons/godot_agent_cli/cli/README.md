@@ -4,16 +4,18 @@ Run these commands from the folder containing `project.godot`. If you installed 
 
 ## Review GDLI usage
 
-Enable the recorder once in your project. Continue using ordinary commands, then open the report on demand. Each call records local metadata including the GDLI verb, target, outcome, duration, and the Codex thread and shell call identifiers when available.
+Enable the recorder once in your project. Give the first command in a run a short purpose when it helps explain what you want to find out.
 
 ```sh
 gdli traces enable
-gdli inspect --editor
+gdli --intent "Find which control opens the inventory" inspect --editor --ui
 gdli traces report
-gdli traces view
+gdli traces view --context
 ```
 
-`view` prints the path of a standalone HTML report with expandable bursts and finding histories. The text and JSON reports draw from the same events. Start with the compact summary, then substitute the IDs it prints in the examples below.
+`view` prints the path of a standalone HTML report. Open a burst to see the elapsed time from its first command, the invocation with arguments, target, execution time and outcome. Blue, orange and purple identify game, editor and both. The duration bands begin at 0, 10, 100 and 1,000 ms. Long command previews expand in place. Older recordings can show only the command name.
+
+Bursts, packets, patterns, findings and chats have stable three-word names. Copy a name from the report anywhere the corresponding ID is accepted. JSON keeps canonical IDs for scripts and citations. If a name matches two IDs, the CLI lists both so you can select one explicitly. Text and JSON summaries omit individual commands until you select a burst.
 
 ```sh
 gdli traces report --thread current
@@ -21,11 +23,20 @@ gdli traces report --trends
 gdli traces report --focus P-id --json
 gdli traces show B-id,B-other --outcome error
 gdli traces show B-id --rows 20 --offset 20
+gdli traces show B-id --context --full-commands
 gdli traces report --expand B-id,B-other --collapse B-other
 gdli traces report --exclude B-id
 ```
 
 A burst groups calls from the same shell invocation, then nearby activity in the same chat. It can include an entire test script. The default report shows development traffic. Set `GDLI_TRACE_SOURCE=test` on your test runner so all its child processes inherit the label. Use `experiment` for reproductions and `review` for maintenance runs. Select a source with `--source`. Weekly trends cover observed calls and identified chats. A missing chat ID remains unattributed.
+
+### Explain the purpose of a burst
+
+Put `--intent "Check that the combat preview leaves AP unchanged"` on a launch or the first GDLI command for that question. Within the project, tracing source, Codex chat and GDLI playtest, later calls inherit the label. Change it when the goal changes. An untagged launch starts a fresh run, and `--intent=` clears the current label. Outside Codex, a named `GDLI_SESSION` carries intent between commands. An unnamed terminal run labels only the tagged invocation. Labels can contain up to 240 characters.
+
+`gdli traces show B-id --context` looks up that burst's recorded shell calls in the matching local Codex transcript. Use `gdli traces view --context` to include the same evidence in an offline report. The burst shows a short excerpt. Expand its transcript to see available user requests, public agent updates, shell outcomes and the first public follow-up before another action or turn. Entries cite their source lines. A label records the stated purpose. The transcript provides evidence for interpreting what the agent did. Partial or missing matches are marked. Context lookup is on demand and uses the active or archived sessions under `CODEX_HOME` (default `~/.codex`).
+
+To preserve a conclusion about how the agent used a result, cite its packet and bursts with `gdli traces record --file finding.json --context`. That finding keeps a copy of the linked excerpts alongside the claim. A reviewer can check or correct the interpretation after the original transcript is gone.
 
 ### Review an evidence packet
 
@@ -45,7 +56,7 @@ if ($job.ready) { $job.prompt | codex exec - }
 
 Capture is off until enabled. `gdli traces disable` stops future capture. `GDLI_TRACE=1` or `0` overrides the project preference for a process. The recorder stores metadata under `.gdli/traces/`; keep `.gdli/` local and ignored by version control. Live events have a 30-day window. Saved packets, findings and generated reports remain available until you remove them. Review traffic is excluded from capture for the `traces` commands themselves.
 
-The recorder sees invocations that enter the GDLI CLI. Script bodies, command arguments, chat text, and result payloads are outside the trace schema. GDLI's older `failures.log` is separate and can contain arguments and error messages. Treat free-text finding and experiment notes as project material. Custom command authorship and task success require evidence beyond call counts.
+The recorder reconstructs `gdli …` from the arguments Node received, including paths, parameters and inline scripts. Shell wrappers, original quoting and the contents of script files are unavailable. Common credential flags have their values masked. Other arguments, intent labels and transcript excerpts can contain project data. A generated HTML report embeds its expanded content, including linked excerpts when requested. GDLI's older `failures.log` separately records arguments and error messages. Tool stdout and private model reasoning are outside the report. Custom command authorship and task success require evidence beyond call counts.
 
 ## Inspect a scene
 

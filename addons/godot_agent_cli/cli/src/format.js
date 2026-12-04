@@ -82,6 +82,8 @@ const UNIVERSAL_FLAGS = `Universal flags (work on any verb):
   --timeout <dur>   stop waiting after dur (e.g. 500ms, 5s, 2m; bare numbers are seconds).
   --timewarning <dur>  warn after dur while still waiting. Use 0 to disable.
                     With --diff/--mark, requested settle time is added to both budgets.
+  --intent <text>   label the run in local traces (e.g. gdli --intent "Verify the inventory fix" launch).
+                    Before the verb is unambiguous. After a project-specific switch, use --intent=text.
   --json            machine-readable single-line output.
   --game / --editor / --port <n>   force the target instance.`;
 

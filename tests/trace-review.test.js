@@ -6,6 +6,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const review = require('../addons/godot_agent_cli/cli/src/trace-review');
+const { aliasFor, resolveAlias } = require('../addons/godot_agent_cli/cli/src/trace-alias');
 const { start, finish, setEnabled } = require('../addons/godot_agent_cli/cli/src/trace-store');
 const cli = path.resolve(__dirname, '../addons/godot_agent_cli/cli/bin/gdli.js');
 
@@ -100,4 +101,55 @@ test('headless handoff survives interruption, references an outside experiment, 
   invoke(root, 'correct', id, '--note', 'Original was editor-only; recheck target.');
   assert.equal(invoke(root, 'next').skill, 'gdli-reconcile-improvements');
   assert.equal(invoke(root, 'report', '--source', 'test').findings.length, 0);
+});
+
+test('three-word aliases are stable across readers and ambiguous names require canonical IDs', () => {
+  assert.equal(aliasFor('B-f5463748ca35'), 'charm-robin-broom');
+  const ids = ['B-000000000363', 'B-000000001f0d'];
+  assert.equal(aliasFor(ids[0]), aliasFor(ids[1]));
+  assert.throws(() => resolveAlias(aliasFor(ids[0]), ids), /Ambiguous.*B-000000000363.*B-000000001f0d/);
+  assert.equal(resolveAlias(ids[1], ids), ids[1]);
+});
+
+test('an analyst can cite friendly names and preserve matched context after the local transcript expires', t => {
+  const root = fixture(t);
+  const thread = randomUUID(), call = 'exec-' + randomUUID();
+  const p = review.prepare(root, [event(thread, {toolCallId: call})]);
+  const burst = p.bursts[0].id, name = aliasFor(burst);
+  const codexHome = path.join(root, 'codex-home');
+  const dir = path.join(codexHome, 'archived_sessions');
+  fs.mkdirSync(dir, {recursive: true});
+  const rollout = path.join(dir, 'rollout-test-' + thread + '.jsonl');
+  const rows = [
+    ['session_meta', {id: thread}],
+    ['event_msg', {type: 'task_started', turn_id: 'a'}],
+    ['event_msg', {type: 'user_message', message: 'Check whether the opening scene has four units.'}],
+    ['event_msg', {type: 'item_completed', item: {type: 'CommandExecution', id: call, exit_code: 0}}],
+    ['event_msg', {type: 'agent_message', phase: 'commentary', message: 'The scene has four units.'}]
+  ];
+  fs.writeFileSync(rollout, rows.map(([type, payload]) => JSON.stringify({type, payload, timestamp: p.at})).join('\n'));
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, [cli, 'traces', ...args, '--json'], {
+      cwd: root, encoding: 'utf8', env: {...process.env, CODEX_HOME: codexHome}
+    });
+    assert.equal(result.status, 0, result.stdout);
+    return JSON.parse(result.stdout).data;
+  };
+  const selection = ['--packet', aliasFor(p.id)];
+  const compact = run('report', ...selection, '--context').bursts[0];
+  assert.equal(compact.context.status, 'matched');
+  assert.equal(compact.context.evidence, undefined);
+  const detailed = run('show', name, ...selection, '--context').bursts[0];
+  assert.equal(detailed.context.evidence.at(-1).text, 'The scene has four units.');
+  const file = path.join(root, 'claim.json');
+  fs.writeFileSync(file, JSON.stringify({claim: 'The requested scene was inspected.', packetId: aliasFor(p.id), burstIds: [name]}));
+  const finding = run('record', '--file', file, '--context');
+  fs.unlinkSync(rollout);
+  assert.equal(run('show', name, ...selection, '--context').bursts[0].context.status, 'unavailable');
+  const saved = run('findings', finding.alias);
+  assert.deepEqual([saved.packetId, saved.burstIds[0]], [p.id, burst]);
+  assert.equal(saved.codexContext[0].context.evidence.at(-1).text, 'The scene has four units.');
+  assert.match(fs.readFileSync(run('view', ...selection).path, 'utf8'), /The scene has four units/);
+  run('correct', finding.alias, '--note', 'This answered the scene check.');
+  run('finish', aliasFor(p.id));
 });

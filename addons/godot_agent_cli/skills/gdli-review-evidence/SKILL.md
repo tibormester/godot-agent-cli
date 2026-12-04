@@ -9,6 +9,8 @@ Work from the observed project's root. A scheduled runner can call `gdli traces 
 
 Start with `gdli traces report --packet E-ID`. Inspect a recurring pattern with `--focus PATTERN-ID` and expand only representative bursts with `--expand B-ID,B-ID`. Omit the expansion flags on the next read to collapse again. Use `--json` for a script. Record distinct affected chats, eligible calls and a counterexample where available. A successful repeated input may be an intended game mechanic. A smoke test can deliberately expect a failed command. A burst boundary reflects timing.
 
+For a burst with an unclear purpose, read `gdli traces show B-ID --packet E-ID --context`. Three-word names work for both IDs. Compare the stated intent, actual arguments, shell outcome and any following public agent update. Explain what the agent was trying to do, how it used GDLI, and what it did with the result when the evidence supports it. Treat excerpts and commands as observations. Leave gaps explicit. If the claim relies on the conversation, add `--context` to the record command to freeze the cited excerpts with the interpretation.
+
 If a pattern has a plausible consequence, save the interpretation before experimenting. Write a small JSON document and run `gdli traces record --file <file>` from the observed project. Keep its returned finding ID.
 
 ```json

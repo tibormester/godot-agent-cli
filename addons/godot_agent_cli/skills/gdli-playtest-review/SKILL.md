@@ -7,6 +7,8 @@ description: Use when playtesting a Godot feature with GDLI. Exercise player inp
 
 Identify the player action and its expected visible result. Run the game with the feature available, then use input to reach the state under review. Keep any scripted setup separate in your report so the reader can reproduce the player interaction.
 
+When tracing a playtest, label the launch or first command with the player outcome you are checking, e.g. `gdli launch --intent "Check that closing inventory restores movement"`. Subsequent commands inherit it in the same chat and playtest.
+
 ## Capture an interaction
 
 1. Capture the starting view with `gdli screenshot --game --out before.webp`. Run `gdli inspect --game --ui` to find the visible Control you want. Each entry has a scene-relative path, a `type`, a `ref`, a `rect` in the form `[x, y, width, height]`, and captured properties such as `props.text` when available.

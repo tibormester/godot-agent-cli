@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { buildReport, renderText, renderHtml } = require('../addons/godot_agent_cli/cli/src/trace-report');
+const { buildReport, renderText, renderHtml, reportBursts } = require('../addons/godot_agent_cli/cli/src/trace-report');
+const { aliasFor } = require('../addons/godot_agent_cli/cli/src/trace-alias');
 
 function call(id, seconds, extra = {}) {
   return { id, at: new Date(Date.UTC(2026, 0, 1) + seconds * 1000).toISOString(), durationMs: 1,
@@ -19,15 +20,17 @@ test('group exact parents then nearby calls, keeping parallel or unattributed wo
 });
 
 test('bounded text and JSON disclose specific older bursts and respect collapse and hide', () => {
-  const events = Array.from({length: 12}, (_, i) => call('event-' + i, i * 70, {toolCallId: 'shell-' + i, rawInput: 'SECRET'}));
+  const events = Array.from({length: 12}, (_, i) => call('event-' + i, i * 70, {
+    toolCallId: 'shell-' + i, rawInput: 'SECRET', command: 'gdli inspect --node node-' + i
+  }));
   const all = buildReport(events, {limit: 12});
   const [one, two, three] = all.bursts.map(b => b.id);
-  const r = buildReport(events, {limit: 1, expand: [one, two, three], exclude: [two], hide: [three]});
+  const r = buildReport(events, {limit: 1, expand: [aliasFor(one), two, three], exclude: [aliasFor(two)], hide: [aliasFor(three)]});
   const flat = renderText(r);
   assert.deepEqual(r.bursts.map(b => b.id), [one, two, all.bursts.at(-1).id]);
   assert.equal(r.omitted, 8);
-  assert.match(flat, /shell=shell-0/);
-  assert.doesNotMatch(flat, /shell=shell-1\b|SECRET/);
+  assert.match(flat, /gdli inspect --node node-0/);
+  assert.doesNotMatch(flat, /node-1\b|shell-|SECRET/);
   assert.equal(r.bursts[1].events, undefined);
   assert.doesNotMatch(JSON.stringify(buildReport(events)), /event-0|shell-11|SECRET|eventIds/);
   assert.doesNotMatch(JSON.stringify(r), /SECRET/);
@@ -35,8 +38,8 @@ test('bounded text and JSON disclose specific older bursts and respect collapse 
   const details = buildReport(events, {only:[one, two], expand:[one, two], limit:1});
   assert.equal(details.summary.calls, 2);
   assert.deepEqual(details.patterns, []);
-  assert.match(renderText(details), /chat=chat/);
-  assert.doesNotMatch(renderText(details), new RegExp(three));
+  assert.ok(renderText(details).includes('chat=' + aliasFor('chat')));
+  assert.ok(!renderText(details).includes(aliasFor(three)));
 });
 
 test('patterns count distinct known chats and only observed ordered recoveries', () => {
@@ -49,13 +52,13 @@ test('patterns count distinct known chats and only observed ordered recoveries',
   const r = buildReport(events);
   const recovery = r.patterns.find(p => p.kind === 'recovery');
   assert.deepEqual([recovery.threadCount, recovery.burstCount, recovery.eventCount], [3, 3, 3]);
-  assert.equal(buildReport(events, {focus: recovery.id}).bursts.length, 3);
+  assert.equal(buildReport(events, {focus: recovery.alias}).bursts.length, 3);
   assert.deepEqual(r.summary.evalModes, {file:1});
   assert.equal(buildReport(events, {thread: 'first'}).patterns.length, 0);
 });
 
 test('HTML and agent drill-down agree and preserve escaped corrections and packet evidence', () => {
-  const events = [call('event-a', 0, {code: '<script>injection</script>'}), call('event-b', 100)];
+  const events = [call('event-a', 0, {outcome: 'error', code: '<script>injection</script>'}), call('event-b', 100)];
   const r = buildReport(events, {limit: 1});
   const all = buildReport(events);
   const id = all.bursts[0].id;
@@ -68,8 +71,9 @@ test('HTML and agent drill-down agree and preserve escaped corrections and packe
   assert.match(html, /First rationale/);
   assert.match(html, /correction · Expected &lt;error&gt;<\/span><\/summary>/);
   assert.doesNotMatch(html, /<script|<problem>/i);
-  assert.match(renderText(buildReport(events, {expand:[id]})), /event-a/);
-  assert.match(html, /event-a/);
+  assert.match(renderText(buildReport(events, {expand:[id]})), /inspect · arguments unavailable/);
+  assert.match(html, /Arguments are unavailable/);
+  assert.doesNotMatch(html, /event-a/);
   assert.doesNotMatch(renderHtml(r, findings, {packetId: 'E-2'}), /href="#/);
 });
 
@@ -91,7 +95,7 @@ test('replays frozen membership after filtering and keeps weekly totals comparab
 
 test('a 207-call smoke burst can be paged or narrowed to just its two error records', () => {
   const events = Array.from({length: 207}, (_, i) => call('smoke-' + i, i, {
-    source: 'test', toolCallId: 'one-run', outcome: [53, 204].includes(i) ? 'error' : 'ok'
+    source: 'test', toolCallId: 'one-run', command:'gdli inspect --node unit-' + i, outcome: [53, 204].includes(i) ? 'error' : 'ok'
   }));
   const id = buildReport(events, {source: 'test'}).bursts[0].id;
   const args = {source:'test', only:[id], expand:[id], groups:[{id, eventIds: events.map(e => e.id)}]};
@@ -101,7 +105,7 @@ test('a 207-call smoke burst can be paged or narrowed to just its two error reco
   assert.deepEqual(report.bursts[0].eventPage, {offset:0, matched:207, nextOffset:20});
   assert.match(renderText(report), /next --offset 20/);
   assert.doesNotMatch(JSON.stringify(report), /smoke-204/);
-  assert.match(renderHtml(report), /smoke-204/); // offline disclosures retain full rows
+  assert.match(renderHtml(report), /gdli inspect --node unit-204/); // offline disclosures retain full rows
   const last = buildReport(events, {...args, offset:200, rows:20}).bursts[0];
   assert.equal(last.events.length, 7);
   assert.equal(last.eventPage.nextOffset, null);
@@ -112,9 +116,58 @@ test('a 207-call smoke burst can be paged or narrowed to just its two error reco
   assert.equal(errors.bursts[0].events[0].toolCallId, 'one-run');
   const html = renderHtml(errors);
   assert.match(html, /2 of 207 rows match error/);
-  assert.match(html, /smoke-53/);
-  assert.doesNotMatch(html, /smoke-203/);
+  assert.match(html, /gdli inspect --node unit-53/);
+  assert.doesNotMatch(html, /unit-203|smoke-53/);
   assert.throws(() => buildReport(events, {...args, rows:0}), /Rows/);
   assert.throws(() => buildReport(events, {...args, offset:-1}), /Offset/);
   assert.throws(() => buildReport(events, {...args, outcome:'bogus'}), /outcome/);
+});
+
+test('command rows use burst-relative times, duration bands and expandable escaped arguments', () => {
+  const command = 'gdli eval --code "' + 'unsafe<tag> '.repeat(16) + 'THE-END"';
+  const events = [call('first', 0, {durationMs:9, target:'game', intent:'Check travel time'}),
+    call('second', .019, {durationMs:10, target:'editor', intent:'Check travel time'}),
+    call('third', 61.234, {durationMs:100, target:'both', intent:'Check return time'}),
+    call('last', 3601, {durationMs:1000, target:'game', intent:'Check return time'})]
+    .map(e => ({...e, toolCallId:'shell-call', command}));
+  const id = buildReport(events).bursts[0].alias;
+  const expanded = buildReport(events, {only:[id], expand:[id]});
+  const text = renderText(expanded);
+  const html = renderHtml(expanded);
+  assert.match(text, /Check travel time \(\+1 more\)/);
+  assert.match(text, /Intent · Check return time/);
+  assert.doesNotMatch(text, /THE-END|shell-call|2026-01-01T00:01:01/);
+  assert.match(text, /--full-commands/);
+  assert.ok(renderText(buildReport(events, {expand:[id], fullCommands:true})).includes(command));
+  for (const elapsed of ['+0ms', '+19ms', '+1m 1.234s', '+1h 1s']) {
+    assert.ok(text.includes(elapsed));
+    assert.ok(html.includes(elapsed));
+  }
+  for (const band of ['under10','under100','under1000','over1000']) assert.ok(html.includes('class="latency ' + band + '"'));
+  for (const target of ['game', 'editor', 'both']) assert.ok(html.includes('class="target ' + target + '">' + target));
+  assert.match(html, /<details class="long-command"><summary[^>]*><code>[^<]+…<\/code><\/summary><code class="complete">[^<]+THE-END/);
+  assert.doesNotMatch(html, /unsafe<tag>|<th>Event|<th>Shell|2026-01-01T00:01:01/);
+  assert.equal(expanded.bursts[0].events[2].id, 'third');
+});
+
+test('transcript links provide compact purpose and disclose only the selected evidence', () => {
+  const events = [call('a', 0), call('b', 120)];
+  const report = buildReport(events, {limit:1});
+  assert.equal(reportBursts(report).length, 1);
+  assert.equal(reportBursts(report, true).length, 2);
+  const current = report.bursts[0];
+  const context = {status:'partial', summary:'Earlier agent update · Visiting the inventory screen', matched:1, calls:2,
+    reason:'One unmatched call', evidence:[{kind:'response', text:'Inventory <worked>', line:391}]};
+  current.context = context;
+  const findings = [{id:'finding', claim:'The screen opened', burstIds:[], codexContext:[{burstId:current.id,context}]}];
+  assert.match(renderText(report), /Visiting the inventory screen/);
+  assert.doesNotMatch(renderText(report), /Inventory <worked>/);
+  assert.doesNotMatch(JSON.stringify(report), /Inventory <worked>/);
+  assert.match(renderHtml(report, findings), /line 391<\/b> Inventory &lt;worked&gt;/);
+  const expanded = buildReport(events, {only:[current.alias], expand:[current.alias]});
+  expanded.bursts[0].context = context;
+  assert.match(renderText(expanded), /Following agent update · line 391 · Inventory <worked>/);
+  assert.match(JSON.stringify(expanded), /Inventory <worked>/);
+  expanded.bursts[0].context = {status:'unavailable', summary:'No linked Codex context', reason:'Transcript unavailable', matched:0};
+  assert.match(renderHtml(expanded), /No linked Codex context · Transcript unavailable/);
 });

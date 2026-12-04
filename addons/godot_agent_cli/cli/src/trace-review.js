@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { buildReport } = require('./trace-report');
+const { resolveAlias } = require('./trace-alias');
 
 const SOURCES = ['development', 'test', 'review', 'experiment'];
 const KINDS = ['experiment', 'correction', 'decision', 'verification', 'guardrail'];
@@ -34,9 +35,9 @@ function packetList(root, source) {
   });
 }
 function packetById(root, id) {
-  const p = packetList(root).find(p => p.id === id);
-  if (!p) throw new Error('Unknown evidence packet: ' + id);
-  return p;
+  const packets = packetList(root);
+  const canonical = resolveAlias(id, packets.map(p => p.id), 'evidence packet');
+  return packets.find(p => p.id === canonical);
 }
 function isFinished(root, p) {
   return fs.existsSync(store(root, 'finished', p.id + '.json'));
@@ -94,12 +95,16 @@ function requiredText(value, field, max = 8000) {
 }
 function references(root, input) {
   const packet = packetById(root, input.packetId);
-  if (!Array.isArray(input.burstIds) || !input.burstIds.length || input.burstIds.some(
-    id => !packet.bursts.some(b => b.id === id))) throw new Error('Cite one or more burstIds from ' + packet.id);
-  return { packetId: packet.id, burstIds: [...new Set(input.burstIds)], source: packet.source };
+  if (!Array.isArray(input.burstIds) || !input.burstIds.length) throw new Error('Cite one or more burstIds from ' + packet.id);
+  const known = packet.bursts.map(b => b.id);
+  const burstIds = input.burstIds.map(id => resolveAlias(id, known, 'burst in this packet'));
+  return { packetId: packet.id, burstIds: [...new Set(burstIds)], source: packet.source };
 }
 function finding(root, id) {
-  if (!/^F-[a-f0-9-]{36}$/.test(id)) throw new Error('Invalid finding ID');
+  if (!/^F-[a-f0-9-]{36}$/.test(id)) {
+    const known = names(store(root, 'findings')).filter(name => /^F-[a-f0-9-]{36}$/.test(name));
+    id = resolveAlias(id, known, 'finding');
+  }
   const dir = store(root, 'findings', id);
   const entries = names(dir).filter(n => /^\d{8}\.json$/.test(n)).map(n => read(path.join(dir, n)));
   if (!entries.length) throw new Error('Unknown finding: ' + id);
@@ -139,13 +144,14 @@ function nextJob(root, events, options) {
   prompt += ' Record the outcome through the GDLI review commands. End this run after this stage.';
   return { ready: true, skill, subject, findingId, packetId: skill === 'gdli-review-evidence' ? due.pendingPacket : undefined, prompt };
 }
-function record(root, input) {
+function record(root, input, codexContext) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Expected a finding or revision object');
   const attributed = input.by === undefined ? {} : { by: requiredText(input.by, 'by', 100) };
   const at = new Date().toISOString();
   if (!input.findingId) {
     const id = 'F-' + randomUUID();
     const first = { id, at, ...attributed, ...references(root, input), claim: requiredText(input.claim, 'claim', 1600) };
+    if (codexContext?.length) first.codexContext = codexContext;
     if (input.note) first.note = requiredText(input.note, 'note');
     publish(store(root, 'findings', id, '00000000.json'), first);
     return { id, revision: 0, kind: 'finding' };
@@ -155,6 +161,7 @@ function record(root, input) {
   const refs = input.packetId !== undefined || input.burstIds !== undefined ? references(root, input) : {};
   const revision = current.revisions.length + 1;
   const value = { at, ...attributed, kind: input.kind, note: requiredText(input.note, 'note'), ...refs };
+  if (codexContext?.length) value.codexContext = codexContext;
   if (input.verdict !== undefined) {
     if (input.kind !== 'guardrail' || !['keep', 'simplify', 'reject'].includes(input.verdict)) throw new Error('A guardrail verdict is keep, simplify, or reject');
     value.verdict = input.verdict;

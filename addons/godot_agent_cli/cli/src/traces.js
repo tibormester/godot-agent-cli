@@ -3,7 +3,8 @@ const path = require('node:path');
 const { parseArgs } = require('node:util');
 const { printLine } = require('./format');
 const { readEvents, status, setEnabled } = require('./trace-store');
-const { buildReport, renderText, renderHtml } = require('./trace-report');
+const { buildReport, renderText, renderHtml, reportBursts } = require('./trace-report');
+const { aliasFor, resolveAlias } = require('./trace-alias');
 const review = require('./trace-review');
 const { checkHealth, renderHealth } = require('./trace-health');
 
@@ -18,32 +19,35 @@ const HELP = `gdli traces · project-local observability
     --focus P-id | --thread ID|current | --source development|test|experiment|review|all
     --limit N | --packet E-id     Change the view size or inspect frozen evidence.
     --trends                      Compare weekly activity, failures and script usage.
+    --context                     Link bursts to relevant messages in local Codex transcripts.
+    --full-commands               Print unabridged command arguments in expanded text rows.
   due [--min-bursts N] [--min-threads N] [--feature LABEL] [--source SOURCE]
   next                            Get one agent job for the evidence or unfinished findings.
   prepare [--feature LABEL] [--source SOURCE]   Freeze new evidence or resume its review.
     --source experiment --from WORKTREE         Preserve experiment evidence in this project.
   packets [--limit N] | finish E-id   List recent evidence or mark a packet reviewed.
-  record --file finding.json      Record a cited finding, experiment, decision or correction.
+  record --file finding.json [--context]   Save a claim; optionally preserve its Codex evidence.
   findings [F-id] [--limit N]     List recent claims or inspect one finding's full history.
   correct F-id --note TEXT        Append a human correction to a finding.
   health [--base REF]             Measure the candidate change against a Git baseline.
 
+Use three-word names or the original IDs for bursts, packets, patterns and findings.
 Capture defaults to off. Use GDLI_TRACE_SOURCE=test, review or experiment on child processes.
 Every command accepts --json. Plain reports are regenerated for each selection.`;
 
-const detail = ['outcome', 'rows', 'offset'];
+const detail = ['outcome', 'rows', 'offset', 'context', 'full-commands'];
 const projections = ['expand', 'collapse', 'exclude', 'focus', 'thread', 'source', 'limit', 'packet', 'trends', ...detail];
 const flags = {
   help: [], enable: [], disable: [], status: [],
   report: projections, show: ['packet', 'source', ...detail], view: [...projections, 'out'],
   due: ['min-bursts', 'min-threads', 'feature', 'source'], next: ['min-bursts', 'min-threads', 'feature', 'source'],
   prepare: ['feature', 'source', 'from'],
-  packets: ['limit'], finish: [], record: ['file'], findings: ['limit'], correct: ['note'], health: ['base']
+  packets: ['limit'], finish: [], record: ['file', 'context'], findings: ['limit'], correct: ['note'], health: ['base']
 };
 function optionsFor(command, args) {
   if (!Object.hasOwn(flags, command)) throw new Error('Unknown traces command: ' + command + '. Run gdli traces help.');
   const options = { json: { type: 'boolean' } };
-  for (const name of flags[command]) options[name] = { type: name === 'trends' ? 'boolean' : 'string' };
+  for (const name of flags[command]) options[name] = { type: ['trends', 'context', 'full-commands'].includes(name) ? 'boolean' : 'string' };
   const { values, positionals } = parseArgs({ args, options, allowPositionals: true });
   const positionalCount = ['finish', 'correct', 'show'].includes(command) ? 1 : 0;
   if (positionals.length !== positionalCount && !(command === 'findings' && positionals.length === 1)) {
@@ -65,11 +69,11 @@ function preview(s, max = 150) {
 }
 function findingSummary(f) {
   const last = f.revisions.at(-1);
-  return { id: f.id, source: f.source, claim: preview(f.claim), latest: last?.kind || 'finding',
+  return { id: f.id, alias: aliasFor(f.id), source: f.source, claim: preview(f.claim), latest: last?.kind || 'finding',
     update: last ? preview(last.note) : undefined, revisions: f.revisions.length };
 }
 function findingLine(f) {
-  return f.id + (f.source ? ' · ' + f.source : '') + ' · ' + f.claim + (f.update ? '\n  ' + f.latest + ' · ' + f.update : '');
+  return f.alias + (f.source ? ' · ' + f.source : '') + ' · ' + f.claim + (f.update ? '\n  ' + f.latest + ' · ' + f.update : '');
 }
 function relatedFindings(root, source, packet) {
   const all = review.findings(root);
@@ -77,7 +81,23 @@ function relatedFindings(root, source, packet) {
   if (source === 'all') return all;
   return all.filter(f => (f.source || review.packetById(root, f.packetId).source) === source);
 }
-function run(root, args) {
+async function citedContext(root, input) {
+  if (!input?.packetId || !Array.isArray(input.burstIds) || !input.burstIds.length) {
+    throw new Error('--context requires packetId and burstIds on this finding or revision');
+  }
+  const packet = review.packetById(root, input.packetId);
+  const { bursts } = buildReport(packet.events, {source: packet.source, groups: packet.bursts, only: input.burstIds});
+  await require('./trace-context').attachCodexContext(bursts, packet.events);
+  return bursts.map(b => ({burstId: b.id, context: b.context}));
+}
+
+function contextLines(entry) {
+  return (entry.codexContext || []).flatMap(({burstId, context}) => [
+    '  Codex · ' + aliasFor(burstId) + ' · ' + context.summary,
+    ...(context.evidence || []).map(e => '    ' + e.kind + ' · ' + e.text)
+  ]);
+}
+async function run(root, args) {
   let command = 'report';
   const index = args.findIndex(a => a !== '--json');
   if (index >= 0 && !args[index].startsWith('--')) {
@@ -97,15 +117,19 @@ function run(root, args) {
     if (source !== 'all' && !review.SOURCES.includes(source)) throw new Error('Unknown source: ' + source);
     if (packet && source !== 'all' && source !== packet.source) throw new Error('Packet source is ' + packet.source);
     const events = packet ? packet.events : readEvents(root);
-    const thread = v.thread === 'current' ? process.env.CODEX_THREAD_ID : v.thread;
+    let thread = v.thread === 'current' ? process.env.CODEX_THREAD_ID : v.thread;
     if (v.thread === 'current' && !thread) throw new Error('No Codex thread ID is available in this shell');
+    if (v.thread !== 'current' && /^[a-z]+-[a-z]+-[a-z]+$/.test(thread || '')) {
+      thread = resolveAlias(thread, events.map(e => e.threadId).filter(Boolean), 'chat');
+    }
     const only = command === 'show' ? list(id) : undefined;
     if (only && !only.length) throw new Error('Supply at least one burst ID');
     const report = buildReport(events, {
       source, thread, focus: v.focus, only, groups: packet?.bursts, trends: v.trends, limit: numberOption(v.limit, 'limit'),
       expand: only || list(v.expand), exclude: list(v.collapse), hide: list(v.exclude),
-      outcome: v.outcome, rows: numberOption(v.rows, 'rows'), offset: numberOption(v.offset, 'offset', 0)
+      fullCommands: v['full-commands'], outcome: v.outcome, rows: numberOption(v.rows, 'rows'), offset: numberOption(v.offset, 'offset', 0)
     });
+    if (v.context) await require('./trace-context').attachCodexContext(reportBursts(report, command === 'view'), events);
     const entries = command === 'show' ? [] : relatedFindings(root, source, packet);
     if (command === 'view') {
       const dest = v.out ? path.resolve(v.out) : path.join(root, '.gdli', 'traces', 'report.html');
@@ -114,10 +138,10 @@ function run(root, args) {
       fs.writeFileSync(dest, renderHtml(report, entries, { packetId: packet?.id }), 'utf8');
       print(dest, { path: dest, packetId: packet?.id });
     } else {
-      if (packet) report.packetId = packet.id;
+      if (packet) { report.packetId = packet.id; report.packetAlias = aliasFor(packet.id); }
       report.findings = entries.slice(0, 3).map(findingSummary);
       const lines = [renderText(report)];
-      if (entries.length) lines.push('Recent findings · gdli traces findings F-id', ...report.findings.map(findingLine));
+      if (entries.length) lines.push('Recent findings · gdli traces findings <name>', ...report.findings.map(findingLine));
       print(lines.join('\n'), report);
     }
   } else if (['due', 'prepare', 'next'].includes(command)) {
@@ -132,35 +156,40 @@ function run(root, args) {
     } else if (command === 'due') {
       const { due } = review.evidence(root, events, opts);
       print((due.ready ? 'Due' : 'Waiting') + ' · ' + due.newBursts + ' new bursts across ' + due.newThreads +
-        ' identified chats' + (due.reasons.length ? ' · ' + due.reasons.join(', ') : '') + (due.pendingPacket ? ' · ' + due.pendingPacket : ''), due);
+        ' identified chats' + (due.reasons.length ? ' · ' + due.reasons.join(', ') : '') + (due.pendingPacket ? ' · ' + aliasFor(due.pendingPacket) : ''), due);
     } else {
       const p = review.prepare(root, events, opts);
       if (p) {
         const report = buildReport(p.events, { source: p.source, groups: p.bursts });
-        print(p.id + ' · ' + (p.feature || p.source) + '\n' + renderText(report) + '\nReopen: gdli traces report --packet ' + p.id,
-          { packetId: p.id, source: p.source, feature: p.feature, report });
+        const name = aliasFor(p.id);
+        print(name + ' · ' + (p.feature || p.source) + '\n' + renderText(report) + '\nReopen with gdli traces report --packet ' + name,
+          { packetId: p.id, packetAlias: name, source: p.source, feature: p.feature, report });
       } else print('No new evidence.', { packetId: null });
     }
   } else if (command === 'packets') {
     const summaries = review.packetList(root).sort((a,b) => b.at.localeCompare(a.at)).slice(0, numberOption(v.limit, 'limit') ?? 10)
-      .map(p => ({ id: p.id, source: p.source, at: p.at, calls: p.events.length, finished: review.isFinished(root, p) }));
-    print(summaries.map(p => [p.id, p.source, p.calls + ' calls', p.finished ? 'reviewed' : 'open'].join(' · ')).join('\n') || 'No packets.', summaries);
+      .map(p => ({ id: p.id, alias: aliasFor(p.id), source: p.source, at: p.at, calls: p.events.length, finished: review.isFinished(root, p) }));
+    print(summaries.map(p => [p.alias, p.source, p.calls + ' calls', p.finished ? 'reviewed' : 'open'].join(' · ')).join('\n') || 'No packets.', summaries);
   } else if (command === 'finish') {
     const data = review.finish(root, id);
-    print('Reviewed ' + data.packetId, data);
+    print('Reviewed ' + aliasFor(data.packetId), data);
   } else if (command === 'record' || command === 'correct') {
     if (command === 'record' && !v.file) throw new Error('Supply --file with the path to a finding or revision JSON object');
     const input = command === 'record' ? JSON.parse(fs.readFileSync(v.file, 'utf8').replace(/^\uFEFF/, '')) :
       { findingId: id, kind: 'correction', note: v.note };
-    const data = review.record(root, input);
-    print(data.id + ' · ' + data.kind + ' · revision ' + data.revision, data);
+    const data = review.record(root, input, v.context ? await citedContext(root, input) : undefined);
+    print(aliasFor(data.id) + ' · ' + data.kind + ' · revision ' + data.revision, { ...data, alias: aliasFor(data.id) });
   } else if (command === 'findings') {
     if (id) {
       const f = review.finding(root, id);
-      const lines = [f.id + ' · ' + f.claim, f.packetId + ' · ' + f.burstIds.join(', ')];
+      const lines = [aliasFor(f.id) + ' · ' + f.claim, aliasFor(f.packetId) + ' · ' + f.burstIds.map(aliasFor).join(', ')];
       if (f.note) lines.push(f.note);
-      for (const r of f.revisions) lines.push([r.kind, r.by, r.note, r.packetId, r.burstIds?.join(', ')].filter(Boolean).join(' · '));
-      print(lines.join('\n'), f);
+      lines.push(...contextLines(f));
+      for (const r of f.revisions) {
+        lines.push([r.kind, r.by, r.note, r.packetId && aliasFor(r.packetId), r.burstIds?.map(aliasFor).join(', ')].filter(Boolean).join(' · '));
+        lines.push(...contextLines(r));
+      }
+      print(lines.join('\n'), { ...f, alias: aliasFor(f.id) });
     } else {
       const summaries = review.findings(root).slice(0, numberOption(v.limit, 'limit') ?? 10).map(findingSummary);
       print(summaries.map(findingLine).join('\n') || 'No findings.', summaries);
