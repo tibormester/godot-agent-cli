@@ -2,32 +2,36 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { currentSession } = require('./sessions');
+const { harnessIdentity, captureIdentity } = require('./trace-harness');
+const {saveMetadata} = require('./trace-metadata');
+const { capturesParameters } = require('./trace-privacy');
+const { recordIssue } = require('./trace-diagnostics');
+const {readIndexedEvents, pruneDay, DAY: DATE_DIR, EVENT: EVENT_FILE, HOUR, SOURCES} = require('./trace-index');
 
 const RETENTION_DAYS = 30;
-const DATE_DIR = /^\d{4}-\d\d-\d\d$/;
-const EVENT_FILE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$/;
-const SOURCES = new Set(['development', 'test', 'review', 'experiment']);
 
 function traceDir(root) {
   return path.join(root, '.gdli', 'traces');
 }
 
 function status(root) {
-  const configured = fs.existsSync(path.join(traceDir(root), 'enabled'));
+  const configured = !fs.existsSync(path.join(traceDir(root), 'disabled')) &&
+    (fs.existsSync(path.join(root, 'project.godot')) || fs.existsSync(path.join(traceDir(root), 'enabled')));
   const override = process.env.GDLI_TRACE;
   const enabled = override === '1' || (override !== '0' && configured);
-  return { configured, enabled, retentionDays: RETENTION_DAYS };
+  return { configured, enabled, captureParameters: capturesParameters(root), retentionDays: RETENTION_DAYS };
 }
 
 function setEnabled(root, enabled) {
   const dir = traceDir(root);
-  const file = path.join(dir, 'enabled');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'disabled');
   if (enabled) {
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(file, '');
-  } else {
     fs.rmSync(file, { force: true });
   }
+  const marker = enabled ? path.join(dir, 'enabled') : file;
+  try { fs.writeFileSync(marker, '', { flag: 'wx', mode: 0o600 }); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
   return status(root);
 }
 
@@ -39,13 +43,7 @@ function pruneExpired(eventsDir) {
   const cutoff = cutoffDay();
   for (const entry of fs.readdirSync(eventsDir, { withFileTypes: true })) {
     if (!entry.isDirectory() || !DATE_DIR.test(entry.name) || entry.name >= cutoff) continue;
-    const dir = path.join(eventsDir, entry.name);
-    for (const name of fs.readdirSync(dir)) {
-      if (EVENT_FILE.test(name.replace(/\.tmp$/, ''))) fs.rmSync(path.join(dir, name), { force: true });
-    }
-    try { fs.rmdirSync(dir); } catch (error) {
-      if (!['ENOTEMPTY', 'ENOENT'].includes(error.code)) throw error;
-    }
+    pruneDay(path.join(eventsDir, entry.name));
   }
   const intents = path.join(path.dirname(eventsDir), 'intents');
   if (fs.existsSync(intents)) {
@@ -62,10 +60,6 @@ function publish(file, event) {
   // Unique path per invocation. Concurrent processes never share an append or an update.
   fs.writeFileSync(file + '.tmp', JSON.stringify(event) + '\n', { mode: 0o600 });
   fs.renameSync(file + '.tmp', file);
-}
-
-function safeId(value) {
-  return /^[A-Za-z0-9_.:-]{1,160}$/.test(value || '') ? value : undefined;
 }
 
 // Node receives arguments after the shell has expanded them. JSON quoting preserves spaces,
@@ -93,22 +87,28 @@ function displayCommand(args) {
 function intentFile(root, event) {
   const session = currentSession();
   if (!event.threadId && session === 'default') return;
-  const scope = JSON.stringify([event.source, event.threadId || '', session]);
+  const caller = event.threadId || (event.harness !== 'human' && event.harness !== 'codex' ? event.harness : '');
+  const scope = JSON.stringify([event.source, caller, session]);
   return path.join(traceDir(root), 'intents', createHash('sha256').update(scope).digest('hex') + '.json');
 }
 
 function inheritedIntent(root, file) {
   if (!file) return;
   try {
-    const { day, event } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const { day, event, source, hour } = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!DATE_DIR.test(day) || day < cutoffDay() || !EVENT_FILE.test(event)) return;
-    const stored = JSON.parse(fs.readFileSync(path.join(traceDir(root), 'events', day, event), 'utf8'));
+    const dir = path.join(traceDir(root), 'events', day);
+    if (source !== undefined && (!SOURCES.has(source) || !HOUR.test(hour))) return;
+    const stored = JSON.parse(fs.readFileSync(source === undefined ? path.join(dir, event) : path.join(dir, source, hour, event), 'utf8'));
     if (typeof stored.intent === 'string') return stored.intent;
-  } catch { /* A missing or expired run simply has no known intent. */ }
+  } catch (error) {
+    if (error.code !== 'ENOENT') recordIssue(root, 'read-intent', error, file);
+  }
 }
 
 function setIntent(trace, intent, newRun) {
   if (!trace || (intent === undefined && !newRun)) return;
+  if (!trace.captureParameters) intent = undefined;
   trace.event.intent = intent || undefined;
   try {
     // Republish the start so the tag survives interruption even before Godot replies.
@@ -120,40 +120,53 @@ function setIntent(trace, intent, newRun) {
     }
     fs.mkdirSync(path.dirname(trace.scope), { recursive: true });
     const tmp = trace.scope + '.' + trace.event.id + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify({day: trace.event.at.slice(0, 10), event: path.basename(trace.file)}), { mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify({day: trace.event.at.slice(0, 10), source: trace.event.source,
+      hour: trace.event.at.slice(11, 13), event: path.basename(trace.file)}), { mode: 0o600 });
     try { fs.renameSync(tmp, trace.scope); } finally { fs.rmSync(tmp, { force: true }); }
-  } catch { /* The current call still keeps its explicit intent in memory. */ }
+  } catch (error) { recordIssue(trace.root, 'write-intent', error, trace.file); }
 }
 
 function start(root, verb, args) {
   try {
-    if (!status(root).enabled) return null;
+    const settings = status(root);
+    if (!settings.enabled) return null;
     const at = new Date().toISOString();
     const id = randomUUID();
     const events = path.join(traceDir(root), 'events');
     const day = path.join(events, at.slice(0, 10));
     const created = fs.mkdirSync(day, { recursive: true });
+    let identity;
+    try { identity = captureIdentity(); }
+    catch (error) {
+      recordIssue(root, 'read-harness-metadata', error);
+      identity = harnessIdentity();
+    }
+    const { harness, gdliSession, threadId, toolCallId } = identity;
     const event = {
       id, at, durationMs: 0, cliVersion: require('../../package.json').version,
-      threadId: safeId(process.env.CODEX_THREAD_ID),
-      toolCallId: safeId(process.env.CODEX_TOOL_CALL_ID),
+      harness, gdliSession, threadId, toolCallId,
       source: SOURCES.has(process.env.GDLI_TRACE_SOURCE) ? process.env.GDLI_TRACE_SOURCE : 'development',
       verb, target: 'auto', outcome: 'unknown', stage: 'start', code: null,
     };
-    if (args) event.command = displayCommand(args);
+    if (settings.captureParameters && args) event.command = displayCommand(args);
     let scope;
     try { scope = intentFile(root, event); } catch { /* Still record invalid session selections. */ }
-    event.intent = inheritedIntent(root, scope);
-    const file = path.join(day, id + '.json');
+    if (settings.captureParameters) event.intent = inheritedIntent(root, scope);
+    const bucket = path.join(day, event.source, at.slice(11, 13));
+    fs.mkdirSync(bucket, {recursive: true});
+    const file = path.join(bucket, id + '.json');
+    try { event.metadataRef = saveMetadata(day, identity.agentMetadata); }
+    catch (error) { recordIssue(root, 'write-harness-metadata', error, day); }
     const started = performance.now();
     publish(file, event);
     // Recheck old buckets once on the first capture of each UTC day.
     if (created) {
-      try { pruneExpired(events); } catch { /* A busy old bucket must not lose this event's outcome. */ }
+      try { pruneExpired(events); } catch (error) { recordIssue(root, 'expire-events', error); }
     }
     event.stage = 'parse';
-    return { event, file, started, scope };
-  } catch {
+    return { event, file, started, scope, root, captureParameters: settings.captureParameters };
+  } catch (error) {
+    recordIssue(root, 'start-recording', error, error.path || path.join(traceDir(root), 'events'));
     return null; // Observability must not interrupt gameplay or alter CLI output.
   }
 }
@@ -165,29 +178,15 @@ function finish(trace, exitCode) {
     event.durationMs = Math.max(0, Math.round(performance.now() - trace.started));
     event.outcome = exitCode === 0 ? 'ok' : 'error';
     publish(trace.file, event);
-  } catch { /* A previously published start remains available as an unknown outcome. */ }
+  } catch (error) { recordIssue(trace.root, 'finish-recording', error, trace.file); }
 }
 
-function readEvents(root) {
-  const events = path.join(traceDir(root), 'events');
-  let days;
-  try { days = fs.readdirSync(events, { withFileTypes: true }); } catch (error) {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  }
-  const cutoff = cutoffDay();
-  const rows = [];
-  for (const day of days) {
-    if (!day.isDirectory() || !DATE_DIR.test(day.name) || day.name < cutoff) continue;
-    const dir = path.join(events, day.name);
-    for (const name of fs.readdirSync(dir)) {
-      if (!EVENT_FILE.test(name)) continue;
-      try { rows.push(JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))); } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
-    }
-  }
-  return rows.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+function readReportEvents(root, options) {
+  return readIndexedEvents(root, cutoffDay(), options);
 }
 
-module.exports = { readEvents, setEnabled, status, start, setIntent, finish };
+function readEvents(root, options) {
+  return readReportEvents(root, options).map(row => ({...row}));
+}
+
+module.exports = { readEvents, readReportEvents, setEnabled, status, start, setIntent, finish, displayCommand };

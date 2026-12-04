@@ -1,10 +1,14 @@
 const { createHash } = require('node:crypto');
 const { aliasFor, resolveAlias } = require('./trace-alias');
+const { labelFor } = require('./trace-harness');
 
 const IDLE_MS = 60_000;
+const PLAYTEST_IDLE_MS = 15 * 60_000;
 const SOURCES = ['development', 'test', 'review', 'experiment'];
 const rows = Symbol('events');
 const archive = Symbol('all matching bursts');
+const window = Symbol('command page');
+const segment = Symbol('burst metadata segment');
 
 function ref(prefix, ...fields) {
   return prefix + '-' + createHash('sha256').update(JSON.stringify(fields)).digest('hex').slice(0, 12);
@@ -23,10 +27,80 @@ function chronological(a, b) { return start(a) - start(b) || a.id.localeCompare(
 // Only project the recorder's metadata. Future fields need an explicit opt-in here.
 function displayEvent(e) {
   const value = {at: new Date(start(e)).toISOString(), durationMs: e.durationMs};
-  for (const key of ['id', 'threadId', 'toolCallId', 'source', 'verb', 'verbOrigin', 'cliVersion', 'target', 'outcome', 'stage', 'code', 'evalMode', 'command', 'intent']) {
+  for (const key of ['id', 'harness', 'gdliSession', 'playtestBoundary', 'threadId', 'toolCallId', 'source', 'verb', 'verbOrigin', 'cliVersion', 'target', 'outcome', 'stage', 'code', 'evalMode', 'intent']) {
     if (typeof e[key] === 'string') value[key] = e[key].replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' ');
   }
+  if (Object.hasOwn(e, 'command')) Object.defineProperty(value, 'command', {enumerable: true, get() {
+    return e.command?.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' ');
+  }});
+  const metadata = e.agentMetadata;
+  if (metadata) Object.defineProperty(value, 'agentMetadata', {value:metadata, configurable:true});
   return value;
+}
+
+const settings = ['model', 'reasoning', 'variant'];
+
+// Keep only changes in a burst's metadata. A page can then find its active
+// settings in constant time without reopening a transcript or a raw event.
+function captureSegments(burst, events) {
+  const metadata = [], lastKnown = {};
+  let changes = 0;
+  for (const event of events) {
+    const current = event.agentMetadata || {};
+    const previous = metadata.at(-1);
+    if (!previous || settings.some(key => current[key] !== previous[key])) {
+      const next = {eventId:event.id};
+      for (const key of settings) {
+        if (typeof current[key] === 'string' && current[key]) {
+          next[key] = current[key].replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 200);
+        }
+      }
+      // Missing evidence is a display boundary, not a confirmed setting change.
+      if (!previous || settings.some(key => next[key] !== previous[key])) {
+        if (settings.some(key => next[key] && lastKnown[key] && next[key] !== lastKnown[key])) changes++;
+        for (const key of settings) if (next[key]) lastKnown[key] = next[key];
+        metadata.push(next);
+      }
+    }
+    if (metadata.length > 1) event[segment] = metadata.length - 1;
+  }
+  const first = metadata[0];
+  burst.header = {harness:burst.harness || (burst.threadId || burst.shellCalls ? 'codex' : 'unknown'),
+    model:first.model || null, reasoning:first.reasoning || null, ...(first.variant && {variant:first.variant}), changes};
+  Object.defineProperty(burst, 'metadata', {value:metadata});
+}
+
+function pageMetadata(burst, events) {
+  const markers = [];
+  let previous = 0;
+  for (const event of events) {
+    const index = event[segment] || 0;
+    if (index === previous) continue;
+    const {eventId, ...values} = burst.metadata[index];
+    markers.push({eventId:event.id, ...values, ...(eventId !== event.id && {continued:true})});
+    previous = index;
+  }
+  return markers;
+}
+
+function settingsLabel(harness, values) {
+  const parts = [labelFor(harness)];
+  if (harness !== 'human') {
+    parts.push(values.model || 'model unknown');
+    parts.push(values.reasoning ? values.reasoning + ' reasoning' : 'reasoning unknown');
+    if (values.variant) parts.push('variant ' + values.variant);
+  }
+  return parts.join(' · ');
+}
+
+function headerLabel(burst) {
+  const header = burst.header;
+  const suffix = header.changes ? ' · ' + header.changes + (header.changes === 1 ? ' change' : ' changes') : '';
+  return settingsLabel(header.harness, header) + suffix;
+}
+
+function callCount(count, noun = 'call') {
+  return count + ' ' + noun + (count === 1 ? '' : 's');
 }
 
 function makeBurst(events, id) {
@@ -35,12 +109,13 @@ function makeBurst(events, id) {
   const burst = {
     id: id || ref('B', first.id), at: first.at,
     durationMs: events.reduce((max, e) => Math.max(max, end(e)), 0) - start(first),
-    threadId: first.threadId, source: first.source, count: events.length,
+    threadId: first.threadId, harness: first.harness, gdliSession: first.gdliSession, source: first.source, count: events.length,
     shellCalls: new Set(events.map(e => e.toolCallId).filter(Boolean)).size,
     verbs: countBy(events.map(e => e.verb)), targets: countBy(events.map(e => e.target)),
     outcomes: countBy(events.map(e => e.outcome)), evalModes: countBy(events.map(e => e.evalMode).filter(Boolean))
   };
   burst.alias = aliasFor(burst.id);
+  captureSegments(burst, events);
   const intents = events.map(e => e.intent).filter(Boolean);
   if (intents.length) {
     burst.intents = [...new Set(intents)];
@@ -76,11 +151,20 @@ function makeBurst(events, id) {
 }
 
 // A long-running shell command may contain several invocations separated by idle time.
-// Coalesce that known parent first. Never infer a temporal link between anonymous callers.
+// Coalesce that known parent first. New captures identify the GDLI playtest
+// even in a plain terminal. Older anonymous calls have no such grouping key.
 function groupBursts(events) {
   const lanes = new Map();
+  const generations = new Map();
   for (const e of events) {
-    const laneId = JSON.stringify([e.source, e.threadId || null, e.threadId ? null : (e.toolCallId || e.id)]);
+    const session = e.gdliSession || 'default';
+    const playtest = JSON.stringify([e.source, session]);
+    let generation = generations.get(playtest) || 0;
+    if (e.playtestBoundary === 'start') generation++;
+    let caller = e.threadId;
+    if (!caller && !e.gdliSession) caller = e.toolCallId || e.id;
+    const laneId = JSON.stringify([e.source, session, e.harness || 'codex', caller || null, e.threadId ? 0 : generation]);
+    generations.set(playtest, e.playtestBoundary === 'end' ? generation + 1 : generation);
     if (!lanes.has(laneId)) lanes.set(laneId, new Map());
     const lane = lanes.get(laneId);
     const shell = e.toolCallId || e.id;
@@ -93,7 +177,8 @@ function groupBursts(events) {
     let lastEnd = 0;
     for (const unit of lane.values()) {
       const begin = start(unit[0]);
-      if (burstEvents.length && (begin - lastEnd > IDLE_MS || begin < lastEnd)) {
+      const fallback = unit[0].gdliSession && !unit[0].threadId;
+      if (burstEvents.length && (begin - lastEnd > (fallback ? PLAYTEST_IDLE_MS : IDLE_MS) || begin < lastEnd)) {
         result.push(makeBurst(burstEvents));
         burstEvents = [];
       }
@@ -110,9 +195,14 @@ function frozenBursts(events, groups) {
   const result = [];
   for (const group of groups) {
     const members = [];
+    const saved = new Map(Array.isArray(group.metadata) ? group.metadata.filter(m => m && typeof m.eventId === 'string').map(m => [m.eventId, m]) : []);
+    let active;
     for (const id of group.eventIds) {
+      if (saved.has(id)) active = saved.get(id);
       if (!indexed.has(id)) continue;
-      members.push(indexed.get(id));
+      const event = indexed.get(id);
+      if (active) Object.defineProperty(event, 'agentMetadata', {value:active, configurable:true});
+      members.push(event);
       indexed.delete(id);
     }
     if (members.length) result.push(makeBurst(members, group.id));
@@ -205,6 +295,7 @@ function buildReport(events, options = {}) {
   for (const e of events) {
     if (!e || !e.id || !Number.isFinite(start(e)) || !Number.isFinite(e.durationMs) || e.durationMs < 0 || seen.has(e.id)) continue;
     if ((source !== 'all' && e.source !== source) || (options.thread && e.threadId !== options.thread)) continue;
+    if (options.gdliSession && (e.gdliSession !== options.gdliSession || e.harness !== options.harness || e.threadId)) continue;
     seen.add(e.id);
     filtered.push(displayEvent(e));
   }
@@ -228,16 +319,18 @@ function buildReport(events, options = {}) {
     if (!expand.has(b.id) || exclude.has(b.id)) continue;
     const eligible = eventRows(b, options.outcome);
     b.events = eligible.slice(offset, offset + pageSize);
+    b.metadataRows = pageMetadata(b, b.events);
     const next = offset + b.events.length;
     b.eventPage = {offset, matched: eligible.length, nextOffset: next < eligible.length ? next : null};
   }
   const selected = only.size || focus || hide.size ? available.flatMap(b => b[rows]).sort(chronological) : filtered;
   const visiblePatterns = hide.size ? findPatterns(available) : patterns;
   const report = {
-    source, thread: options.thread, focus: focus?.id, outcome: options.outcome,
+    source, thread: options.thread, gdliSession: options.gdliSession, harness: options.harness, focus: focus?.id, outcome: options.outcome,
     summary: {calls: selected.length, bursts: available.length,
       threads: new Set(selected.map(e => e.threadId).filter(Boolean)).size,
       unattributed: selected.filter(e => !e.threadId).length,
+      harnesses: countBy(selected.map(e => e.harness || (e.threadId || e.toolCallId ? 'codex' : 'unknown'))),
       outcomes: countBy(selected.map(e => e.outcome)),
       evalModes: countBy(selected.map(e => e.evalMode).filter(Boolean))},
     patterns: only.size ? [] : (focus ? visiblePatterns.filter(p => p.id === focus.id) : visiblePatterns.slice(0, 5)), bursts,
@@ -247,6 +340,7 @@ function buildReport(events, options = {}) {
   if (options.fullCommands) report.fullCommands = true;
   Object.defineProperty(report, 'allPatterns', {value: patterns});
   report[archive] = available;
+  report[window] = {offset, pageSize};
   return report;
 }
 
@@ -278,6 +372,16 @@ function* historyRows(burst, events) {
     if (adjacent) yield* adjacent.before;
     yield event;
     if (adjacent) yield* adjacent.after;
+  }
+}
+
+// Insert a segment heading ahead of the command and its adjacent public notes.
+function* detailRows(burst, events) {
+  const markers = burst.events === events ? burst.metadataRows : pageMetadata(burst, events);
+  let i = 0;
+  for (const row of historyRows(burst, events)) {
+    if (markers?.[i]?.eventId === (row.anchorEventId || row.id)) yield {kind:'metadata', ...markers[i++]};
+    yield row;
   }
 }
 
@@ -326,8 +430,9 @@ function updateTime(at, base) {
   return Number.isFinite(elapsed) ? (elapsed < 0 ? '−' : '+') + duration(Math.abs(elapsed)) : '';
 }
 
-function updateLabel(item) {
-  return item.kind === 'reasoning_summary' ? 'Codex reasoning summary' : 'Agent update';
+function updateLabel(item, harness) {
+  if (item.kind === 'request') return 'User request';
+  return item.kind === 'reasoning_summary' ? labelFor(harness || 'codex') + ' reasoning summary' : 'Agent update';
 }
 
 function burstPurpose(b) {
@@ -337,7 +442,7 @@ function burstPurpose(b) {
     if (b.labeledCalls < b.count) detail.push(b.labeledCalls + '/' + b.count + ' calls tagged');
     return short(b.intents[0], 110) + (detail.length ? ' (' + detail.join(', ') + ')' : '');
   }
-  if (b.context?.matched) return 'Codex · ' + short(b.context.summary, 110);
+  if (b.context?.matched) return short(b.context.summary, 110);
   return '';
 }
 
@@ -346,14 +451,22 @@ function contextStatus(c) {
   return prefix + (c.reason ? ' · ' + c.reason : '');
 }
 
-function excerptLabel(item) {
-  const label = {request: 'User request', commentary: 'Earlier agent update', tool: 'Tool', response: 'Following agent update', reasoning_summary: 'Codex reasoning summary'}[item.kind] || 'Transcript';
-  return label + (Number.isInteger(item.line) ? ' · line ' + item.line : '');
+function citationLabel(item) {
+  if (typeof item.locator === 'string') return short(item.locator.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' '), 160);
+  return Number.isInteger(item.line) ? 'line ' + item.line : '';
+}
+
+function excerptLabel(item, harness) {
+  const label = {request: 'User request', commentary: 'Earlier agent update', tool: 'Tool', response: 'Following agent update', reasoning_summary: updateLabel(item, harness)}[item.kind] || 'Transcript';
+  const location = citationLabel(item);
+  return label + (location ? ' · ' + location : '');
 }
 
 function renderText(report) {
   const s = report.summary;
   const lines = [`${report.source} · Calls ${s.calls} · Bursts ${s.bursts} · Known chats ${s.threads} · Unattributed calls ${s.unattributed}`];
+  if (Object.keys(s.harnesses).length) lines.push('Harnesses  ' + mix(s.harnesses));
+  if (report.gdliSession) lines.push('GDLI session · ' + report.gdliSession);
   if (Object.keys(s.evalModes).length) lines.push('Eval modes  ' + mix(s.evalModes));
   for (const w of report.trends || []) {
     const rate = w.errorRate == null ? 'n/a' : (w.errorRate * 100).toFixed(1) + '%';
@@ -363,23 +476,30 @@ function renderText(report) {
   let clipped = false;
   for (const b of report.bursts) {
     const purpose = burstPurpose(b);
-    lines.push(`${b.alias}  ${b.at}  ${duration(b.durationMs)}  ${b.count} calls${purpose ? '  | ' + purpose : ''}  | ${mix(b.verbs)}  | ${mix(b.targets)}  | ${mix(b.outcomes)}`);
-    if (b.context && !b.context.matched) lines.push('  Codex · ' + contextStatus(b.context));
+    lines.push(`${b.alias}  ${headerLabel(b)} · ${callCount(b.count)}  | ${b.at}  ${duration(b.durationMs)}${purpose ? '  | ' + purpose : ''}  | ${mix(b.verbs)}  | ${mix(b.targets)}  | ${mix(b.outcomes)}`);
+    if (b.context && !b.context.matched) lines.push('  ' + contextStatus(b.context));
     if (b.events) {
       const p = b.eventPage;
       const match = report.outcome || 'all outcomes';
       const next = p.nextOffset === null ? '' : ` · next --offset ${p.nextOffset}`;
-      lines.push(`  chat=${b.threadId ? aliasFor(b.threadId) : '?'} · ${b.events.length} of ${p.matched} rows (${match}) · offset ${p.offset}${next}`);
+      const session = b.gdliSession ? ' · GDLI session=' + b.gdliSession : '';
+      const tools = b.shellCalls ? ' · ' + callCount(b.shellCalls, 'distinct tool call') : '';
+      lines.push(`  chat=${b.threadId ? aliasFor(b.threadId) : '?'}${session}${tools} · ${b.events.length} of ${p.matched} rows (${match}) · offset ${p.offset}${next}`);
       if (b.intents?.length === 1 && b.labeledCalls === b.count && purpose !== b.intents[0]) lines.push('  Intent · ' + b.intents[0]);
       if (b.context?.matched) {
-        lines.push('  Codex transcript · ' + contextStatus(b.context));
+        lines.push('  ' + labelFor(b.header.harness) + ' transcript · ' + contextStatus(b.context));
       }
     }
     let lastIntent;
-    for (const e of historyRows(b, b.events || [])) {
+    for (const e of detailRows(b, b.events || [])) {
+      if (e.kind === 'metadata') {
+        lines.push('  ' + settingsLabel(b.header.harness, e) + (e.continued ? ' (continued)' : ''));
+        continue;
+      }
       if (e.anchorEventId) {
         const at = updateTime(e.at, start(b));
-        lines.push('    ' + (at ? at + '  ' : '') + updateLabel(e) + ' · ' + e.text + ' [line ' + e.line + ']');
+        const location = citationLabel(e);
+        lines.push('    ' + (at ? at + '  ' : '') + updateLabel(e, b.header.harness) + ' · ' + e.text + (location ? ' [' + location + ']' : ''));
         continue;
       }
       if (b.intents && (b.intents.length > 1 || b.labeledCalls < b.count) && e.intent !== lastIntent) lines.push('  Intent · ' + (e.intent || 'untagged'));
@@ -397,7 +517,12 @@ function renderText(report) {
 }
 
 function renderHtml(report, findings, options) {
-  return require('./trace-view').renderHtml(report, findings, options, reportBursts(report, true), b => eventRows(b, report.outcome));
+  const {offset, pageSize} = report[window];
+  return require('./trace-view').renderHtml(report, findings, options, burst => {
+    const eligible = eventRows(burst, report.outcome);
+    const events = burst.events || eligible.slice(offset, offset + pageSize);
+    return {events, offset, pageSize, matched: eligible.length};
+  });
 }
 
-module.exports = { buildReport, renderText, renderHtml, reportBursts, duration, rowCommand, rowOutcome, hasDuration, short, burstPurpose, contextStatus, excerptLabel, historyRows, updateTime, updateLabel };
+module.exports = { buildReport, renderText, renderHtml, reportBursts, duration, rowCommand, rowOutcome, hasDuration, short, burstPurpose, contextStatus, citationLabel, excerptLabel, historyRows, detailRows, headerLabel, settingsLabel, callCount, updateTime, updateLabel };

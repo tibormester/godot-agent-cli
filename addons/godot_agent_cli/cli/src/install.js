@@ -19,7 +19,8 @@ function install(opts, rest) {
   }
   const existed = fs.existsSync(dest);
   const bundledConfig = path.join(SRC_ADDON, 'config.json');
-  fs.cpSync(SRC_ADDON, dest, { recursive: true, filter: (source) => source !== bundledConfig });
+  const dist = path.join(SRC_ADDON, 'dist');
+  fs.cpSync(SRC_ADDON, dest, { recursive: true, filter: source => source !== bundledConfig && source !== dist });
   // The bundled config supplies defaults. Once installed, the project owns its settings.
   try {
     fs.copyFileSync(bundledConfig, path.join(dest, 'config.json'), fs.constants.COPYFILE_EXCL);

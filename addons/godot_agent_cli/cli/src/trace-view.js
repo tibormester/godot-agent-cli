@@ -1,7 +1,8 @@
 // Static HTML: native disclosures and fragment links also work in an offline file.
 const { aliasFor } = require('./trace-alias');
-const { duration, rowCommand, rowOutcome, hasDuration, short, burstPurpose, contextStatus, excerptLabel,
-  historyRows, updateTime, updateLabel } = require('./trace-report');
+const { labelFor } = require('./trace-harness');
+const { duration, rowCommand, rowOutcome, hasDuration, short, burstPurpose, contextStatus, citationLabel, excerptLabel,
+  detailRows, headerLabel, settingsLabel, callCount, updateTime, updateLabel } = require('./trace-report');
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -25,8 +26,9 @@ function commandCell(e, legacy) {
   return `<details class="long-command"><summary title="Show complete command"><code>${esc(preview)}</code></summary><code class="complete">${esc(command)}</code></details>`;
 }
 
-function updateRow(note, base) {
-  const label = `<strong title="Codex transcript · line ${esc(note.line)}">${esc(updateLabel(note))}</strong>`;
+function updateRow(note, base, harness) {
+  const location = citationLabel(note);
+  const label = `<strong title="${esc(labelFor(harness) + ' transcript' + (location ? ' · ' + location : ''))}">${esc(updateLabel(note, harness))}</strong>`;
   const preview = short(note.text, 160);
   const message = preview === note.text ? label + ' ' + esc(note.text) :
     `<details class="long-note"><summary>${label} <span class="preview">${esc(preview)}</span></summary><div>${esc(note.text)}</div></details>`;
@@ -37,8 +39,9 @@ function eventTable(burst, events) {
   const base = Date.parse(burst.at);
   const legacy = events.length && events.every(e => !e.command);
   let lastIntent;
-  const body = [...historyRows(burst, events)].map(e => {
-    if (e.anchorEventId) return updateRow(e, base);
+  const body = [...detailRows(burst, events)].map(e => {
+    if (e.kind === 'metadata') return `<tr class="settings-row"><th colspan="5">${esc(settingsLabel(burst.header.harness, e))}${e.continued ? ' (continued)' : ''}</th></tr>`;
+    if (e.anchorEventId) return updateRow(e, base, burst.header.harness);
     const target = ['game', 'editor', 'both'].includes(e.target) ? e.target : 'auto';
     const latency = e.durationMs < 10 ? 'under10' : e.durationMs < 100 ? 'under100' : e.durationMs < 1000 ? 'under1000' : 'over1000';
     const elapsed = hasDuration(e) ? `<span class="latency ${latency}" title="${e.durationMs} ms">${duration(e.durationMs)}</span>` : '<span title="Duration unknown">—</span>';
@@ -52,21 +55,22 @@ function eventTable(burst, events) {
   return `${legacy ? '<p class="meta">This recording contains command names only. Arguments are unavailable.</p>' : ''}<div class="scroll"><table class="calls"><thead><tr><th>Elapsed</th><th>Command</th><th>Target</th><th>Duration</th><th>Result</th></tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
-function transcript(context, burstId) {
+function transcript(context, burstId, harness = context?.harness || 'codex', events) {
   if (!context) return '';
-  const label = 'Codex transcript' + (burstId ? ' · ' + esc(aliasFor(burstId)) : '') + ' · ' + esc(contextStatus(context));
+  const label = esc(labelFor(harness)) + (harness === 'human' ? '' : ' transcript') + (burstId ? ' · ' + esc(aliasFor(burstId)) : '') + ' · ' + esc(contextStatus(context));
   if (!context.matched) return `<p class="meta">${label}</p>`;
-  const excerpts = burstId ? context.evidence : context.evidence.filter(item => item.kind === 'request');
-  const evidence = excerpts.map(item => `<li><b>${esc(excerptLabel(item))}</b> ${esc(item.text)}</li>`).join('');
+  const calls = events && new Set(events.map(e => e.toolCallId).filter(Boolean));
+  const excerpts = burstId ? context.evidence : context.evidence.filter(item => item.kind === 'request' && calls?.has(item.toolCallId));
+  const evidence = excerpts.map(item => `<li><b>${esc(excerptLabel(item, harness))}</b> ${esc(item.text)}</li>`).join('');
   return `<details class="transcript"><summary>${label}</summary><p>${esc(context.summary)}</p>${evidence ? '<ul>' + evidence + '</ul>' : ''}</details>`;
 }
 
 function savedContext(entry) {
-  return (entry.codexContext || []).map(saved => transcript(saved.context, saved.burstId)).join('');
+  return (entry.transcriptContext || entry.codexContext || []).map(saved => transcript(saved.context, saved.burstId)).join('');
 }
 
-function renderHtml(report, findings = [], options = {}, matching, eventsFor) {
-  const selectedIds = new Set(report.bursts.map(b => b.id));
+function renderHtml(report, findings = [], options = {}, pageFor) {
+  const matching = report.bursts;
   const availableIds = new Set(matching.map(b => b.id));
   function burstLink(id) {
     return availableIds.has(id) ? `<a href="#${esc(id)}">${aliasLabel(id)}</a>` : aliasLabel(id);
@@ -79,15 +83,18 @@ function renderHtml(report, findings = [], options = {}, matching, eventsFor) {
     return `<p class="refs">Evidence ${packetId ? aliasLabel(packetId) : ''} ${links}</p><code class="command">${esc(command)}</code>`;
   }
   function burstDetail(b) {
-    const events = eventsFor(b);
+    const {events, offset, pageSize, matched} = pageFor(b);
     const evidenceScope = options.packetId ? ' --packet ' + aliasFor(options.packetId) : ' --source ' + report.source;
-    const filter = report.outcome ? `<p>${events.length} of ${b.count} rows match ${esc(report.outcome)}.</p>
-      <code class="command">gdli traces show ${esc(b.alias)}${esc(evidenceScope)} --rows ${b.count}</code>` : '';
+    const next = offset + events.length;
+    const command = 'gdli traces view --only ' + b.alias + evidenceScope + (report.outcome ? ' --outcome ' + report.outcome : '') +
+      (b.context ? ' --context' : '') + ' --rows ' + pageSize + ' --offset ' + next;
+    const filter = `<p class="meta">${events.length} of ${matched} matching rows · offset ${offset}${report.outcome ? ' · ' + esc(report.outcome) : ''}</p>` +
+      (next < matched ? `<p>Next page <code class="command">${esc(command)}</code></p>` : '');
     const purpose = burstPurpose(b);
-    return `<details class="burst"${b.events ? ' open' : ''}><summary><b>${purpose ? esc(purpose) : counts(b.verbs)}</b> ${aliasLabel(b.id)} <span>${b.count} calls · ${counts(b.targets)}</span> <span>${counts(b.outcomes)}</span>${purpose ? '<span class="mix">' + counts(b.verbs) + '</span>' : ''}</summary>
-      <div id="${esc(b.id)}" class="body"><p><time datetime="${esc(b.at)}">${esc(b.at)}</time> · ${duration(b.durationMs)} · ${esc(b.source)} · chat ${b.threadId ? aliasLabel(b.threadId) : 'unattributed'}</p>
+    return `<details class="burst"${b.events ? ' open' : ''}><summary><b>${esc(headerLabel(b))}</b> ${aliasLabel(b.id)} <span>${callCount(b.count)} · ${counts(b.targets)}</span> <span>${counts(b.outcomes)}</span><span class="mix">${purpose ? esc(purpose) + ' · ' : ''}${counts(b.verbs)}</span></summary>
+      <div id="${esc(b.id)}" class="body"><p><time datetime="${esc(b.at)}">${esc(b.at)}</time> · ${duration(b.durationMs)} · ${esc(b.source)} · chat ${b.threadId ? aliasLabel(b.threadId) : 'unattributed'}${b.gdliSession ? ' · GDLI session ' + esc(b.gdliSession) : ''}${b.shellCalls ? ' · ' + callCount(b.shellCalls, 'distinct tool call') : ''}</p>
       ${b.intents?.length === 1 && b.labeledCalls === b.count && purpose !== b.intents[0] ? '<p>Intent · ' + esc(b.intents[0]) + '</p>' : ''}
-      ${transcript(b.context)}${filter}${eventTable(b, events)}</div></details>`;
+      ${transcript(b.context, undefined, b.header.harness, events)}${filter}${eventTable(b, events)}</div></details>`;
   }
   const patterns = report.patterns.map(p => `<article><b>${esc(p.label)}</b><span>${p.burstCount} bursts · ${p.threadCount} known chats</span><div>${p.examples.map(burstLink).join(' · ')}</div></article>`).join('');
   const findingRows = findings.map(f => {
@@ -96,15 +103,15 @@ function renderHtml(report, findings = [], options = {}, matching, eventsFor) {
     const correction = revisions.filter(r => r.kind === 'correction').at(-1);
     const lead = [correction, latest !== correction && latest].filter(Boolean).map(r =>
       `<span class="meta">${esc(r.kind)} · ${esc(r.note?.slice(0, 120))}</span>`).join(' ');
-    const history = revisions.map(r => `<article><b>${esc(r.kind)}</b><span>${esc(r.at)} ${esc(r.by)}</span><p>${esc(r.note)}</p>
+    const verdict = entry => entry.kind === 'guardrail' && entry.verdict ? '<p>Guardrail verdict · ' + esc(entry.verdict) + '</p>' : '';
+    const history = revisions.map(r => `<article><b>${esc(r.kind)}</b><span>${esc(r.at)} ${esc(r.by)}</span><p>${esc(r.note)}</p>${verdict(r)}
       ${r.packetId || r.burstIds?.length ? references(r.packetId || f.packetId, r.burstIds) : ''}${savedContext(r)}</article>`).join('');
     return `<details><summary>${aliasLabel(f.id)} <b>${esc(f.claim)}</b> ${lead}</summary><div class="body"><p>${esc(f.at)} ${esc(f.by)}</p>
-      ${f.note ? '<p>' + esc(f.note) + '</p>' : ''}${references(f.packetId, f.burstIds)}${savedContext(f)}${history}
+      ${f.note ? '<p>' + esc(f.note) + '</p>' : ''}${verdict(f)}${references(f.packetId, f.burstIds)}${savedContext(f)}${history}
       <p>Append a correction in the project and regenerate this report.</p><code class="command">gdli traces correct ${esc(aliasFor(f.id))} --note "Your correction"</code></div></details>`;
   }).join('');
   const weeks = (report.trends || []).map(w => `<tr><td>${w.week}</td><td>${w.calls}</td><td>${w.threads}</td><td>${w.unattributed}</td>
     <td>${w.errors} (${w.errorRate == null ? 'n/a' : (100 * w.errorRate).toFixed(1) + '%'})</td><td>${w.unknown}</td><td>${counts(w.evalModes) || '—'}</td><td>${counts(w.verbOrigins)}</td></tr>`).join('');
-  const earlier = matching.filter(b => !selectedIds.has(b.id));
   const s = report.summary;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
@@ -140,6 +147,7 @@ function renderHtml(report, findings = [], options = {}, matching, eventsFor) {
     .context-row { color:#39594e; background:#edf2ee }
     .context-row td[colspan] { white-space:normal; overflow-wrap:anywhere; border-left:2px solid #90ac9e }
     .context-row strong { font-weight:600; margin-right:.35rem }
+    .settings-row th { padding:.45rem .5rem; color:#254b3c; white-space:normal }
     .long-note,.long-note summary { border:0; margin:0; padding:0 }
     .long-note[open] .preview { display:none }
     .complete { display:block; padding:.5rem .65rem; margin-top:.35rem; background:#e9ede9 }
@@ -159,16 +167,16 @@ function renderHtml(report, findings = [], options = {}, matching, eventsFor) {
     .transcript li { margin:.4rem 0; white-space:pre-wrap }
     .command { display:block; white-space:pre-wrap }
     article p { white-space:pre-wrap }
-    .earlier { margin-top:1rem }
     </style></head><body><main><header><h1>GDLI trace report</h1><div>Calls ${s.calls} · Bursts ${s.bursts} · Known chats ${s.threads}</div>
     <p class="meta">${esc(report.source)}${options.packetId ? ' · packet ' + aliasLabel(options.packetId) : ''}${report.thread ? ' · chat ' + aliasLabel(report.thread) : ''}${report.focus ? ' · pattern ' + aliasLabel(report.focus) : ''} · ${s.unattributed} calls without chat ID</p>
-    ${matching.some(b => b.threadId && !b.context) ? '<p class="meta">Include linked Codex context with <code>gdli traces view --context' + (options.packetId ? ' --packet ' + esc(aliasFor(options.packetId)) : ' --source ' + esc(report.source)) + '</code>.</p>' : ''}
+    ${matching.some(b => b.threadId && b.harness !== 'human' && !b.context) ? '<p class="meta">Include linked transcript excerpts with <code>gdli traces view --context' + (options.packetId ? ' --packet ' + esc(aliasFor(options.packetId)) : ' --source ' + esc(report.source)) + '</code>.</p>' : ''}
+    ${Object.keys(s.harnesses).length ? '<div>Harnesses · ' + counts(s.harnesses) + '</div>' : ''}
     ${Object.keys(s.evalModes).length ? '<div>Eval modes · ' + counts(s.evalModes) + '</div>' : ''}</header>
     ${weeks ? '<section><h2>Weekly trends</h2><div class="scroll"><table><thead><tr><th>Week (UTC)</th><th>Calls</th><th>Known chats</th><th>Unattributed calls</th><th>Errors (% completed)</th><th>Unknown outcomes</th><th>Eval modes</th><th>Verb origin</th></tr></thead><tbody>' + weeks + '</tbody></table></div></section>' : ''}
     ${patterns ? '<section><h2>Recurring patterns</h2>' + patterns + '</section>' : ''}
     ${findingRows ? '<section><h2>Findings and revisions</h2>' + findingRows + '</section>' : ''}
     <section><h2>Bursts</h2>${report.bursts.map(burstDetail).join('') || '<p>No bursts in this selection.</p>'}
-    ${earlier.length ? '<details class="earlier"><summary>Earlier bursts (' + earlier.length + ')</summary>' + earlier.map(burstDetail).join('') + '</details>' : ''}</section></main></body></html>`;
+    ${report.omitted ? '<p class="meta">' + report.omitted + ' earlier bursts omitted. Increase <code>--limit</code> to include more.</p>' : ''}</section></main></body></html>`;
 }
 
 module.exports = { renderHtml };

@@ -1,0 +1,6 @@
+{
+  "name": "gdli-opencode-trace",
+  "private": true,
+  "type": "module",
+  "exports": "./index.js"
+}

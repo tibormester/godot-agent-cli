@@ -1,41 +1,45 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
-const addonRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const repoRoot = path.resolve(addonRoot, '..', '..');
-const distDir = path.join(addonRoot, 'dist');
-const pkg = JSON.parse(fs.readFileSync(path.join(addonRoot, 'package.json'), 'utf8'));
-const version = pkg.version;
-
-fs.rmSync(distDir, { recursive: true, force: true });
-fs.mkdirSync(distDir, { recursive: true });
-
-console.log(`packaging godot-agent-cli v${version}`);
-
-// 1. npm tarball. The npm package is rooted at addons/godot_agent_cli so the
-// CLI can still copy the bundled addon from cli/src/install.js.
-execFileSync('npm', ['pack', '--pack-destination', 'dist'], { cwd: addonRoot, shell: true, stdio: 'inherit' });
-
-// 2. Manual Asset Library zip. It includes the core addon plus the optional
-// example addon, and uses git archive so paths use forward slashes.
-//
-// This reflects HEAD. Commit the release before packaging.
-const zipPath = path.join(distDir, `godot-agent-cli-${version}.zip`);
-execFileSync(
-  'git',
-  ['archive', '--format=zip', '-o', zipPath, 'HEAD', 'addons/godot_agent_cli', 'addons/gdli_plugin_example'],
-  { cwd: repoRoot, stdio: 'inherit' }
-);
-
-const artifacts = fs
-  .readdirSync(distDir)
-  .filter((f) => f.endsWith('.tgz') || f.endsWith('.zip'))
-  .map((f) => path.join(distDir, f));
-
-console.log('\nproduced:');
-for (const f of artifacts) {
-  const kb = (fs.statSync(f).size / 1024).toFixed(1);
-  console.log(`  ${f}  (${kb} KB)`);
+const addonPath = 'addons/godot_agent_cli';
+const examplePath = 'addons/gdli_plugin_example';
+const addon = fileURLToPath(new URL('..', import.meta.url));
+const project = path.resolve(addon, '../..');
+const dist = path.join(addon, 'dist');
+fs.mkdirSync(dist, { recursive: true });
+const packed = execSync('npm pack --json --pack-destination dist', { cwd: addon, encoding: 'utf8' });
+const [pkg] = JSON.parse(packed);
+const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'gdli-package-'));
+try {
+  // Both archives ship the same working copy. AssetLib also supports an optional demo.
+  for (const { path: relative } of pkg.files) {
+    const target = path.join(staging, addonPath, relative);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(path.join(addon, relative), target);
+  }
+  if (fs.existsSync(path.join(project, examplePath))) {
+    const names = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', examplePath],
+      { cwd: project, encoding: 'utf8' }).split('\0').filter(Boolean);
+    for (const name of names) {
+      const source = path.join(project, name);
+      if (!fs.existsSync(source)) continue;
+      const target = path.join(staging, name);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.copyFileSync(source, target);
+    }
+  }
+  const git = (...args) => execFileSync('git', ['-c', 'core.autocrlf=false', ...args], {
+    cwd: staging, encoding: 'utf8', windowsHide: true,
+  });
+  git('init', '--quiet');
+  git('add', '-f', 'addons');
+  git('update-index', '--chmod=+x', addonPath + '/cli/bin/gdli.js');
+  const zip = path.join(dist, pkg.filename.replace(/\.tgz$/, '.zip'));
+  git('archive', '--format=zip', '-o', zip, git('write-tree').trim());
+  console.log(path.join(dist, pkg.filename) + '\n' + zip);
+} finally {
+  fs.rmSync(staging, { recursive: true, force: true });
 }

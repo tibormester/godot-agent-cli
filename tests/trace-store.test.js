@@ -7,6 +7,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const store = require('../addons/godot_agent_cli/cli/src/trace-store');
+const { setCaptureParameters } = require('../addons/godot_agent_cli/cli/src/trace-privacy');
 const { godot, skip } = require('./godot');
 
 const cli = require.resolve('../addons/godot_agent_cli/cli/bin/gdli');
@@ -36,6 +37,7 @@ test('capture starts before parsing, isolates concurrent attempts and preserves 
   assert.equal(baseline.code, 1);
   assert.deepEqual(store.readEvents(root), []);
   store.setEnabled(root, true);
+  setCaptureParameters(root, true);
   const environment = { GDLI_TRACE: '', GDLI_TRACE_SOURCE: 'test', CODEX_THREAD_ID: 'chat-a', CODEX_TOOL_CALL_ID: 'tool-a' };
   const calls = await Promise.all(Array.from({ length: 6 }, () => call(subdir, args, environment)));
   for (const result of calls) assert.deepEqual(result, baseline);
@@ -62,6 +64,7 @@ test('capture starts before parsing, isolates concurrent attempts and preserves 
 
 test('trace records invocation arguments and script mode without response data', async (t) => {
   const root = project(t);
+  setCaptureParameters(root, true);
   const registry = [{ name: 'cns factory place', target: 'game' }, { name: 'eval', target: 'game' }];
   const sent = [];
   const server = net.createServer(socket => socket.once('data', data => {
@@ -110,6 +113,7 @@ test('trace records invocation arguments and script mode without response data',
 
 test('a headless Godot receives its boolean flags next to both intent forms', { skip }, async (t) => {
   const root = project(t);
+  setCaptureParameters(root, true);
   const addon = 'addons/godot_agent_cli';
   fs.cpSync(path.join(__dirname, '..', addon), path.join(root, addon), {recursive: true});
   fs.writeFileSync(path.join(root, 'project.godot'), [
@@ -129,6 +133,7 @@ test('a headless Godot receives its boolean flags next to both intent forms', { 
 
 test('intent follows the chat, playtest and source, with explicit reset, and never changes gameplay output', async (t) => {
   const root = project(t);
+  setCaptureParameters(root, true);
   const env = { GDLI_TRACE: '1', GDLI_SESSION: 'inventory', CODEX_THREAD_ID: 'chat-x', GDLI_TRACE_SOURCE: 'development' };
   const run = (flags = [], overrides = {}) => call(root, ['status', '--json', ...flags], { ...env, ...overrides });
   const expected = await run([], { GDLI_TRACE: '0' });

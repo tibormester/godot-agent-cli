@@ -45,4 +45,4 @@ gdli eval --save child_count 'root.get_child_count()'
 gdli eval '@child_count'
 ```
 
-Saved handles are local to the project in `.gdli/handles/`. List them with `gdli eval --list`. Put shared project commands in a plugin. On a failed command, `.gdli/failures.log` records the command and the reported error.
+Saved handles are local to the project in `.gdli/handles/`. List them with `gdli eval --list`. Put shared project commands in a plugin. After a failed command, the terminal shows the error message. The session's `failures.log` stores the verb and error code. Argument values require a project-level opt-in.

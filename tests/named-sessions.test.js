@@ -7,6 +7,7 @@ const { execFile, spawnSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { promisify } = require('node:util');
 const { probe, send } = require('../addons/godot_agent_cli/cli/src/client');
+const { readEvents } = require('../addons/godot_agent_cli/cli/src/trace-store');
 const { godot, skip } = require('./godot');
 
 const exec = promisify(execFile);
@@ -17,7 +18,7 @@ test('named sessions reuse their own game and isolate commands, status, and kill
   const engines = path.join(root, 'engines');
   fs.mkdirSync(engines);
   async function command(session, ...args) {
-    const env = { ...process.env, GODOT_BIN: godot };
+    const env = { ...process.env, GODOT_BIN: godot, GDLI_TRACE:'1', GDLI_HARNESS:'human' };
     delete env.GDLI_SESSION;
     if (session) env.GDLI_SESSION = session;
     const { stdout } = await exec(process.execPath, [cli, '--json', ...args], {
@@ -102,6 +103,11 @@ test('named sessions reuse their own game and isolate commands, status, and kill
     assert.equal((await command('beta', 'kill', '--game')).killed, true);
     assert.equal(await probe(beta.port), false);
     assert.equal((await command('beta', 'status')).game, false);
+    const events = readEvents(root);
+    for (const session of ['alpha', 'beta', 'default']) {
+      const boundaries = events.filter(e => e.gdliSession === session && e.playtestBoundary);
+      assert.deepEqual(boundaries.map(e => [e.verb, e.playtestBoundary]), [['launch','start'],['kill','end']]);
+    }
   } finally {
     fs.writeFileSync(path.join(root, 'stop-fixture'), '');
     for (const pid of fs.readdirSync(engines)) {

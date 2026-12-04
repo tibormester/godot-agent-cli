@@ -1,8 +1,9 @@
-// Read local, public Codex conversation evidence only when the report requests it.
+// Read public conversation evidence only when a report explicitly requests it.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
+const { labelFor, adapters } = require('./trace-harness');
 
 const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const ROLLOUT = /^rollout-.+-([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\.jsonl$/i;
@@ -10,37 +11,26 @@ const CALL = new Set(['function_call', 'custom_tool_call']);
 const OUTPUT = new Set(['function_call_output', 'custom_tool_call_output']);
 const PHASES = new Set(['commentary', 'partial_answer', 'final_answer', 'final']);
 
-function shortened(text, max) {
-  return text.length <= max ? text : text.slice(0, max - 1).trimEnd() + '…';
-}
-
-function publicText(content, user) {
-  const parts = typeof content === 'string' ? [content] :
-    (Array.isArray(content) ? content : []).filter(c => ['input_text', 'output_text', 'text', 'Text'].includes(c?.type)).map(c => c.text);
-  for (let text of parts) {
-    if (typeof text !== 'string' || !text.trim()) continue;
-    // IDE context and runtime instructions are sometimes serialized as user messages.
-    if (user && /^# (?:Context from my IDE setup|Files mentioned by the user):/i.test(text.trim())) {
-      text = text.split(/#{1,3} My request for Codex:\s*/i)[1] || '';
-    }
-    if (!text.trim() || /<\/?(?:environment_context|user_instructions|instructions|permissions|collaboration_mode|skills(?:_instructions)?|system|developer|subagent|turn_aborted|app-context|agent_notification|image|user_query|context_summary)\b/i.test(text) ||
-        /^\s*# (?:AGENTS\.md instructions|Files mentioned by the user)/i.test(text)) continue;
-    if (user && /^\s*(?:<[\w:-]+[\s>]|Message Type: (?:MESSAGE|NEW_TASK)|You are now a newly spawned child agent)/i.test(text)) continue;
-    const cleaned = text.replace(/(?:\bBearer\s+|\bsk-(?:proj-)?)[\w.+\/-]{10,}/gi, '[redacted]')
-      .replace(/\b((?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1[redacted]')
-      .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim();
-    if (cleaned) return shortened(cleaned, 320);
-  }
-  return '';
-}
+const {shortened, publicText} = require('./trace-public');
 
 // Walk only the date buckets and the archive. Never open an unrelated session.
 async function rolloutFiles(home, wanted) {
   const found = new Map();
+  // The current Codex state store indexes rollout paths by thread ID. A moved
+  // or archived transcript can still be found by its filename below.
+  require('./trace-sqlite').readOnly(path.join(home, 'state_5.sqlite'), db => {
+    const locate = db.prepare('SELECT rollout_path FROM threads WHERE id = ?');
+    for (const id of wanted) {
+      const file = locate.get(id)?.rollout_path;
+      if (typeof file === 'string' && path.isAbsolute(file) && ROLLOUT.exec(path.basename(file))?.[1].toLowerCase() === id &&
+          fs.statSync(file, {throwIfNoEntry: false})?.isFile()) found.set(id, file);
+    }
+  });
+  if (found.size === wanted.size) return found;
   async function visit(dir, depth) {
     let entries;
     try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); }
-    catch (err) { if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(err.code)) return; throw err; }
+    catch { return; }
     for (const entry of entries) {
       if (found.size === wanted.size) break;
       const file = path.join(dir, entry.name);
@@ -252,19 +242,32 @@ async function scan(file, thread, wanted) {
   return {matches, scopes: timeline.scopes};
 }
 
-function context(ids, scanResult, reason, unattributed) {
+function context(ids, scanResult, reason, unattributed, harness) {
+  const label = labelFor(harness);
   const found = ids.map(id => scanResult?.matches.get(id)).filter(Boolean);
   function withTimeline(value) {
-    return Object.defineProperty(value, 'timeline', {value: timelineRows(ids, scanResult?.scopes)});
+    value.harness = harness;
+    const wanted = new Set(ids);
+    let timeline;
+    if (scanResult?.timeline) {
+      const seenLocators = new Set();
+      timeline = scanResult.timeline.filter(note => {
+        if (!wanted.has(note.toolCallId) || (note.locator && seenLocators.has(note.locator))) return false;
+        if (note.locator) seenLocators.add(note.locator);
+        return true;
+      });
+    } else timeline = timelineRows(ids, scanResult?.scopes);
+    return Object.defineProperty(value, 'timeline', {value: timeline});
   }
   if (!found.length) return withTimeline({status: 'unavailable', matched: 0, calls: ids.length,
-    summary: 'No linked Codex context', reason: reason || 'No matching tool call in this transcript', evidence: []});
+    summary: harness === 'human' ? 'No agent transcript' : 'No linked ' + label + ' context',
+    reason: reason || 'No matching tool call in this transcript', evidence: []});
   const sample = new Set([found[0], found.find(m => m.tool.text.includes('failed') || /code [1-9-]/.test(m.tool.text)), found.at(-1)]);
   const evidence = [], seen = new Set();
   for (const m of found) {
     if (!sample.has(m)) continue;
     for (const row of [m.request, m.commentary, m.tool, m.response].filter(Boolean)) {
-      const key = row.kind + '/' + row.line;
+      const key = row.kind + '/' + row.line + (row.kind === 'tool' ? '/' + m.id : '');
       if (!seen.has(key)) evidence.push({...row, toolCallId: m.id});
       seen.add(key);
     }
@@ -272,37 +275,49 @@ function context(ids, scanResult, reason, unattributed) {
   const partial = found.length < ids.length || unattributed;
   const basis = found[0].commentary || found[0].request;
   const summary = basis ? (basis.kind === 'request' ? 'User request · ' : 'Earlier agent update · ') + shortened(basis.text, 160) :
-    'Codex · ' + found[0].tool.text;
+    label + ' · ' + found[0].tool.text;
   return withTimeline({status: partial ? 'partial' : 'matched', matched: found.length, calls: ids.length, summary, evidence,
     ...(partial ? {reason: 'Some calls lack a matching transcript entry'} : {})});
 }
 
-async function attachCodexContext(bursts, events, {codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex')} = {}) {
+async function attachContext(bursts, events, options = {}) {
+  const codexHome = options.codexHome || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
   const byId = new Map(events.map(e => [e.id, e]));
   const threads = new Map();
   for (const b of bursts) {
-    const thread = b.threadId?.toLowerCase();
-    const shells = b.eventIds.map(id => byId.get(id)?.toolCallId);
+    const harness = b.harness || 'codex';
+    const thread = typeof b.threadId === 'string' ? b.threadId : '';
+    const nativeId = harness === 'codex' ? thread.toLowerCase() :
+      thread.startsWith(harness + ':') ? thread.slice(harness.length + 1) : '';
+    const shells = b.events ? b.events.map(e => e.toolCallId) : b.eventIds.map(id => byId.get(id)?.toolCallId);
     const ids = [...new Set(shells.filter(Boolean))];
-    if (!UUID.test(thread || '') || !ids.length) {
-      b.context = context(ids, null, !UUID.test(thread || '') ? 'No Codex thread ID' : 'No recorded tool call ID');
+    const validSession = harness === 'codex' ? UUID.test(nativeId) : /^[a-zA-Z0-9_.:-]{1,160}$/.test(nativeId);
+    if (!Object.hasOwn(adapters, harness) || !validSession || !ids.length) {
+      const reason = harness === 'human' ? 'Using the GDLI playtest session' :
+        !validSession ? 'No ' + labelFor(harness) + ' thread ID' : 'No recorded tool call ID';
+      b.context = context(ids, null, reason, false, harness);
       continue;
     }
-    if (!threads.has(thread)) threads.set(thread, {wanted: new Set(), bursts: []});
+    if (!threads.has(thread)) threads.set(thread, {wanted: new Set(), bursts: [], harness, nativeId});
     const group = threads.get(thread);
     for (const id of ids) group.wanted.add(id);
     group.bursts.push({b, ids, unattributed: shells.some(id => !id)});
   }
   if (!threads.size) return;
-  const files = await rolloutFiles(codexHome, threads);
-  for (const [thread, group] of threads) {
-    let matches, reason = 'Local Codex transcript unavailable';
-    if (files.has(thread)) {
-      try { matches = await scan(files.get(thread), thread, group.wanted); reason = undefined; }
-      catch (err) { if (!['ENOENT', 'EACCES', 'EPERM'].includes(err.code)) throw err; }
+  const codexIds = new Set([...threads.values()].filter(g => g.harness === 'codex').map(g => g.nativeId));
+  const files = codexIds.size ? await rolloutFiles(codexHome, codexIds) : new Map();
+  for (const group of threads.values()) {
+    const {harness, nativeId, wanted} = group;
+    let result;
+    try {
+      if (harness !== 'codex') result = await adapters[harness]().readSession(nativeId, wanted, options);
+      else if (files.has(nativeId)) result = await scan(files.get(nativeId), nativeId, wanted);
+    } catch { /* Removed or unreadable sessions do not prevent reviewing a burst. */ }
+    for (const {b, ids, unattributed} of group.bursts) {
+      const reason = result ? undefined : 'Local ' + labelFor(harness) + ' transcript unavailable';
+      b.context = context(ids, result, reason, unattributed, harness);
     }
-    for (const {b, ids, unattributed} of group.bursts) b.context = context(ids, matches, reason, unattributed);
   }
 }
 
-module.exports = { attachCodexContext };
+module.exports = { attachContext, attachCodexContext: attachContext };

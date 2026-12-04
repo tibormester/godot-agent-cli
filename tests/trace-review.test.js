@@ -86,8 +86,15 @@ test('headless handoff survives interruption, references an outside experiment, 
   assert.equal(invoke(root, 'next').skill, 'gdli-review-evidence');
   review.finish(root, observation.id);
   assert.equal(invoke(root, 'next').skill, 'gdli-reconcile-improvements');
-  const sample = start(worktree, 'inspect');
-  sample.event.source = 'experiment';
+  const priorSource = process.env.GDLI_TRACE_SOURCE;
+  let sample;
+  try {
+    process.env.GDLI_TRACE_SOURCE = 'experiment';
+    sample = start(worktree, 'inspect');
+  } finally {
+    if (priorSource === undefined) delete process.env.GDLI_TRACE_SOURCE;
+    else process.env.GDLI_TRACE_SOURCE = priorSource;
+  }
   finish(sample, 0);
   const imported = invoke(root, 'prepare', '--source', 'experiment', '--from', worktree);
   fs.rmSync(path.join(worktree, '.gdli'), { recursive: true });
@@ -109,6 +116,179 @@ test('three-word aliases are stable across readers and ambiguous names require c
   assert.equal(aliasFor(ids[0]), aliasFor(ids[1]));
   assert.throws(() => resolveAlias(aliasFor(ids[0]), ids), /Ambiguous.*B-000000000363.*B-000000001f0d/);
   assert.equal(resolveAlias(ids[1], ids), ids[1]);
+});
+
+test('packet removal, corruption and repair leave other citations and new slots usable', t => {
+  const root = fixture(t);
+  const dir = path.join(root, '.gdli/traces/reviews');
+  const file = n => path.join(dir, 'packets/development', String(n).padStart(8, '0') + '.json');
+  const calls = [event('a'), event('b'), event('c')];
+  const packets = calls.map(call => {
+    const packet = review.prepare(root, [call]);
+    review.finish(root, packet.id);
+    return packet;
+  });
+  const {id} = review.record(root, {packetId: packets[0].id, burstIds: [packets[0].bursts[0].id], claim: 'Legacy claim'});
+  const first = path.join(dir, 'findings', id, '00000000.json');
+  const legacy = JSON.parse(fs.readFileSync(first));
+  delete legacy.source;
+  fs.writeFileSync(first, JSON.stringify(legacy));
+  const third = fs.readFileSync(file(3), 'utf8');
+  fs.unlinkSync(file(1));
+  fs.writeFileSync(file(2), '{damaged');
+  assert.equal(invoke(root, 'report', '--source', 'development').findings.length, 0);
+  assert.equal(review.nextJob(root, []).ready, false);
+  assert.throws(() => review.packetById(root, packets[1].id), /Unknown evidence packet/);
+  assert.equal(review.finding(root, id).claim, 'Legacy claim');
+  const fourth = review.prepare(root, calls);
+  assert.deepEqual(fourth.events.map(e => e.id), calls.slice(0, 2).map(e => e.id));
+  assert.equal(fs.readFileSync(file(3), 'utf8'), third);
+  assert.equal(JSON.parse(fs.readFileSync(file(4))).id, fourth.id);
+  fs.writeFileSync(file(2), JSON.stringify(packets[1]));
+  assert.equal(review.packetById(root, packets[1].id).events[0].id, calls[1].id);
+  assert.ok(require('../addons/godot_agent_cli/cli/src/trace-diagnostics').issues(root).some(item => item.operation === 'read-packet'));
+});
+
+test('warm packet pages and due checks skip payloads, direct lookup opens only the selected packet', t => {
+  const root = fixture(t);
+  const calls = Array.from({length: 8}, (_, i) => event('t' + i));
+  const packets = calls.map(call => {
+    const packet = review.prepare(root, [call]);
+    review.finish(root, packet.id);
+    return packet;
+  });
+  review.evidence(root, calls);
+  const readFile = fs.readFileSync;
+  const reads = [];
+  fs.readFileSync = function(file, ...rest) {
+    if (String(file).includes(path.join('reviews', 'packets') + path.sep)) reads.push(file);
+    return readFile.call(fs, file, ...rest);
+  };
+  try {
+    const all = review.packetSummaries(root, {limit: 8});
+    const page = review.packetSummaries(root, {limit: 2, offset: 2});
+    assert.deepEqual(page, all.slice(2, 4));
+    assert.equal(review.evidence(root, []).due.ready, false);
+    assert.equal(review.evidence(root, calls).due.newCalls, 0);
+    assert.equal(reads.length, 0);
+    assert.equal(review.packetById(root, aliasFor(packets[3].id)).id, packets[3].id);
+    assert.equal(reads.length, 1);
+  } finally { fs.readFileSync = readFile; }
+  assert.deepEqual(invoke(root, 'packets', '--offset', '2', '--limit', '2'), review.packetSummaries(root, {limit: 2, offset: 2}));
+  const cacheDir = path.join(root, '.gdli/traces/cache/reviews');
+  for (const name of fs.readdirSync(cacheDir)) fs.writeFileSync(path.join(cacheDir, name), '{damaged');
+  assert.equal(review.evidence(root, calls).due.newCalls, 0);
+  assert.equal(review.packetById(root, packets[3].id).id, packets[3].id);
+});
+
+test('guardrails require an explicit verdict and legacy verdictless histories reopen the checker', t => {
+  const root = fixture(t);
+  const packet = review.prepare(root, [event('a')]);
+  review.finish(root, packet.id);
+  const {id} = review.record(root, {packetId: packet.id, burstIds: [packet.bursts[0].id], claim: 'Inspect a retry'});
+  const input = {findingId: id, kind: 'guardrail', note: 'Needs more work'};
+  assert.throws(() => review.record(root, input), /verdict is required/);
+  assert.throws(() => review.record(root, {...input, verdict: 'maybe'}), /verdict/);
+  assert.throws(() => review.record(root, {...input, kind: 'decision', verdict: 'reject'}), /verdict/);
+  review.record(root, {...input, verdict: 'keep'});
+  assert.equal(review.nextJob(root, []).ready, false);
+  const folder = path.join(root, '.gdli/traces/reviews/findings', id);
+  const revision = n => path.join(folder, String(n).padStart(8, '0') + '.json');
+  const guardrail = JSON.parse(fs.readFileSync(revision(1)));
+  delete guardrail.verdict;
+  fs.writeFileSync(revision(1), JSON.stringify(guardrail));
+  assert.equal(review.nextJob(root, []).skill, 'gdli-check-improvement');
+  review.record(root, {...input, verdict: 'simplify'});
+  assert.equal(review.nextJob(root, []).skill, 'gdli-reconcile-improvements');
+  fs.unlinkSync(revision(1));
+  fs.writeFileSync(revision(3), '{unreadable');
+  assert.equal(review.record(root, {...input, verdict: 'reject'}).revision, 4);
+  assert.equal(fs.readFileSync(revision(3), 'utf8'), '{unreadable');
+  assert.equal(review.finding(root, id).warnings.length, 2);
+  assert.equal(review.nextJob(root, []).ready, false);
+});
+
+test('an interrupted or edited completion receipt is recoverable without overwriting evidence', t => {
+  const root = fixture(t);
+  const packet = review.prepare(root, [event('a')]);
+  const receipt = review.finish(root, packet.id);
+  const file = path.join(root, '.gdli/traces/reviews/finished', packet.id + '.json');
+  fs.writeFileSync(file, 'invalid receipt');
+  assert.equal(review.evidence(root, []).due.pendingPacket, packet.id);
+  assert.throws(() => review.finish(root, packet.id), /Repair or move/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'invalid receipt');
+  fs.writeFileSync(file, JSON.stringify(receipt));
+  assert.equal(review.evidence(root, []).due.ready, false);
+});
+
+test('standalone usage can reach the volume gate without any attributed chat', t => {
+  const root = fixture(t);
+  const calls = [event(undefined, {outcome: 'ok'}), event(undefined, {outcome: 'ok', at: new Date(Date.now() + 120000).toISOString()})];
+  const due = review.evidence(root, calls, {minBursts: 2}).due;
+  assert.equal(due.newThreads, 0);
+  assert.deepEqual(due.reasons, ['new activity']);
+  const chats = ['one', 'two', 'three'].map(thread => event(thread, {outcome: 'ok'}));
+  assert.equal(review.evidence(root, [...calls, chats[0]], {minBursts: 2}).due.ready, true);
+  assert.equal(review.evidence(root, [...calls, ...chats], {minBursts: 4}).due.ready, false);
+  assert.equal(review.evidence(root, [...calls, ...chats], {minBursts: 3}).due.ready, true);
+});
+
+test('non-directory archive paths isolate failures and preserve the original files', t => {
+  const root = fixture(t);
+  const dir = path.join(root, '.gdli/traces/reviews');
+  const p = review.prepare(root, [event('a')]);
+  review.finish(root, p.id);
+  const {id} = review.record(root, {packetId: p.id, burstIds: [p.bursts[0].id], claim: 'Keep me'});
+  for (const member of ['packets/test', 'findings/' + id, 'findings', 'finished']) {
+    const file = path.join(dir, member), backup = file + '.backup';
+    const existed = fs.existsSync(file);
+    if (existed) fs.renameSync(file, backup);
+    fs.writeFileSync(file, 'user file');
+    try {
+      assert.ok(review.packetSummaries(root).some(summary => summary.id === p.id));
+      assert.equal(review.packetById(root, p.id).id, p.id);
+      assert.equal(invoke(root, 'report', '--source', 'development').summary.calls, 0);
+      if (member === 'packets/test') {
+        assert.throws(() => review.prepare(root, [event('t', {source: 'test'})], {source: 'test'}), /Cannot enumerate archive/);
+      }
+      if (member === 'finished') assert.equal(review.evidence(root, []).due.pendingPacket, p.id);
+      assert.equal(fs.readFileSync(file, 'utf8'), 'user file');
+    } finally {
+      fs.unlinkSync(file);
+      if (existed) fs.renameSync(backup, file);
+    }
+  }
+  const ops = require('../addons/godot_agent_cli/cli/src/trace-diagnostics').issues(root).map(item => item.operation);
+  for (const op of ['read-finding', 'read-packet', 'read-receipt']) assert.ok(ops.includes(op), op);
+});
+
+test('finding pages read selected histories and match citations added by later experiments', t => {
+  const root = fixture(t);
+  const packet = source => {
+    const p = review.prepare(root, [event('case', {source})], {source});
+    review.finish(root, p.id);
+    return p;
+  };
+  const original = packet('development'), experiment = packet('experiment'), testPacket = packet('test');
+  const recorded = [original, original, testPacket].map((p, i) =>
+    review.record(root, {packetId: p.id, burstIds: [p.bursts[0].id], claim: 'Finding ' + i}));
+  review.record(root, {findingId: recorded[0].id, kind: 'experiment', packetId: experiment.id,
+    burstIds: [experiment.bursts[0].id], note: 'Independent observation'});
+  const expected = review.findings(root, {source: 'development'}).map(f => f.id);
+  assert.equal(expected.length, 2);
+  assert.deepEqual(review.findings(root, {packetId: experiment.id}).map(f => f.id), [recorded[0].id]);
+  assert.deepEqual(review.findings(root, {source: 'test'}).map(f => f.id), [recorded[2].id]);
+  const readFile = fs.readFileSync, opened = new Set();
+  fs.readFileSync = function(file, ...args) {
+    if (String(file).includes(path.join('reviews', 'findings') + path.sep)) opened.add(path.basename(path.dirname(file)));
+    return readFile.call(fs, file, ...args);
+  };
+  try {
+    review.nextJob(root, [], {source: 'development'});
+    assert.equal(opened.size, 0);
+    assert.deepEqual(review.findings(root, {source: 'development', offset: 1, limit: 1}).map(f => f.id), expected.slice(1));
+    assert.deepEqual([...opened], expected.slice(1));
+  } finally { fs.readFileSync = readFile; }
 });
 
 test('a finding preserves the public update between calls after the local transcript expires', t => {
@@ -157,7 +337,7 @@ test('a finding preserves the public update between calls after the local transc
   assert.equal(run('show', name, ...selection, '--context').bursts[0].context.status, 'unavailable');
   const saved = run('findings', finding.alias);
   assert.deepEqual([saved.packetId, saved.burstIds[0]], [p.id, burst]);
-  const savedEvidence = saved.codexContext[0].context.evidence;
+  const savedEvidence = saved.transcriptContext[0].context.evidence;
   assert.equal(savedEvidence.at(-1).text, 'The scene has four units.');
   const note = savedEvidence.filter(item => item.kind === 'reasoning_summary');
   assert.deepEqual(note.map(item => [item.text, item.line]), [['Retry with the game target.', 5]]);

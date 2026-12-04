@@ -65,10 +65,13 @@ test('HTML and agent drill-down agree and preserve escaped corrections and packe
   const findings = [{id: 'F-1', claim: 'Factory <problem>', note:'First rationale', packetId: 'E-1', burstIds: [id], revisions: [
     {kind:'correction', note:'Expected <error>', packetId:'E-1', burstIds:[id]}]}];
   const html = renderHtml(r, findings, {packetId: 'E-1'});
-  assert.ok(html.includes('href="#' + id + '"') && html.includes('id="' + id + '"'));
-  assert.match(html, /Earlier bursts \(1\)/);
+  assert.ok(!html.includes('href="#' + id + '"') && !html.includes('id="' + id + '"'));
+  assert.match(html, /1 earlier bursts omitted/);
+  const included = renderHtml(all, findings, {packetId: 'E-1'});
+  assert.ok(included.includes('href="#' + id + '"') && included.includes('id="' + id + '"'));
   assert.match(html, /Expected &lt;error&gt;/);
   assert.match(html, /First rationale/);
+  assert.match(renderHtml(all, [{...findings[0], revisions: [{kind: 'guardrail', verdict: 'reject', note: 'Timing regressed'}]}]), /Guardrail verdict · reject/);
   assert.match(html, /correction · Expected &lt;error&gt;<\/span><\/summary>/);
   assert.doesNotMatch(html, /<script|<problem>/i);
   assert.match(renderText(buildReport(events, {expand:[id]})), /inspect · arguments unavailable/);
@@ -105,7 +108,8 @@ test('a 207-call smoke burst can be paged or narrowed to just its two error reco
   assert.deepEqual(report.bursts[0].eventPage, {offset:0, matched:207, nextOffset:20});
   assert.match(renderText(report), /next --offset 20/);
   assert.doesNotMatch(JSON.stringify(report), /smoke-204/);
-  assert.match(renderHtml(report), /gdli inspect --node unit-204/); // offline disclosures retain full rows
+  assert.doesNotMatch(renderHtml(report), /gdli inspect --node unit-204/);
+  assert.match(renderHtml(report), /--rows 20 --offset 20/);
   const last = buildReport(events, {...args, offset:200, rows:20}).bursts[0];
   assert.equal(last.events.length, 7);
   assert.equal(last.eventPage.nextOffset, null);
@@ -115,12 +119,72 @@ test('a 207-call smoke burst can be paged or narrowed to just its two error reco
   assert.equal(errors.bursts[0].events[0].id, 'smoke-204');
   assert.equal(errors.bursts[0].events[0].toolCallId, 'one-run');
   const html = renderHtml(errors);
-  assert.match(html, /2 of 207 rows match error/);
-  assert.match(html, /gdli inspect --node unit-53/);
-  assert.doesNotMatch(html, /unit-203|smoke-53/);
+  assert.match(html, /1 of 2 matching rows · offset 1 · error/);
+  assert.match(html, /gdli inspect --node unit-204/);
+  assert.doesNotMatch(html, /unit-203|unit-53/);
   assert.throws(() => buildReport(events, {...args, rows:0}), /Rows/);
   assert.throws(() => buildReport(events, {...args, offset:-1}), /Offset/);
   assert.throws(() => buildReport(events, {...args, outcome:'bogus'}), /outcome/);
+});
+
+test('burst metadata stays sparse and headings follow changes on full, filtered and paged reports', () => {
+  const turns = [
+    {model:'m1', reasoning:'low'}, {model:'m1', reasoning:'low'},
+    {model:'m2<tag>', reasoning:'high'}, {model:'m2<tag>', reasoning:'high'},
+    {}, {model:'m2<tag>', reasoning:'high'}, {model:'m1', reasoning:'low'}
+  ];
+  const events = turns.map((agentMetadata, i) => call('event' + i, i, {harness:'pi', agentMetadata,
+    toolCallId:'shell' + i, command:'gdli action-' + i, outcome:i === 3 ? 'error' : 'ok'}));
+  const base = buildReport(events).bursts[0];
+  assert.deepEqual(base.header, {harness:'pi', model:'m1', reasoning:'low', changes:2});
+  assert.deepEqual(base.metadata.map(m => m.eventId), ['event0', 'event2', 'event4', 'event5', 'event6']);
+  assert.doesNotMatch(JSON.stringify(base), /event0|m2<tag>|agentMetadata/);
+  function show(options = {}) { return buildReport(events, {expand:[base.id], ...options}); }
+  const expanded = show();
+  const text = renderText(expanded);
+  assert.match(text, /Pi · m1 · low reasoning · 2 changes · 7 calls/);
+  assert.match(text, /action-1[^\n]+\n  Pi · m2<tag> · high reasoning\n[^\n]+action-2/);
+  assert.match(text, /Pi · model unknown · reasoning unknown\n[^\n]+action-4/);
+  assert.match(renderHtml(expanded), /<tr class="settings-row"><th colspan="5">Pi · m2&lt;tag&gt; · high reasoning/);
+  const detail = JSON.parse(JSON.stringify(expanded)).bursts[0];
+  assert.deepEqual(detail.metadataRows.map(m => m.eventId), ['event2', 'event4', 'event5', 'event6']);
+  assert.doesNotMatch(JSON.stringify(detail.events), /agentMetadata|reasoning|m2<tag>/);
+  for (const options of [{offset:3, rows:1}, {outcome:'error'}]) {
+    const page = show(options);
+    assert.deepEqual(page.bursts[0].metadataRows, [{eventId:'event3', model:'m2<tag>', reasoning:'high', continued:true}]);
+    assert.match(renderText(page), /high reasoning \(continued\)\n[^\n]+action-3/);
+    assert.doesNotMatch(renderHtml(page), /action-2/);
+  }
+  assert.equal(show({offset:2, rows:1}).bursts[0].metadataRows[0].continued, undefined);
+  assert.match(renderHtml(buildReport(events, {offset:3, rows:1})), /high reasoning \(continued\)/);
+});
+
+test('frozen settings replay from change boundaries even when the boundary event has disappeared', () => {
+  const events = ['first', 'second', 'third'].map((id, i) => call(id, i, {harness:'opencode'}));
+  const group = {id:'B-snapshot', eventIds:events.map(e => e.id), metadata:[
+    {eventId:'first', model:'m1', variant:'quick'}, {eventId:'second', model:'m2', variant:'custom'}
+  ]};
+  const r = buildReport([events[0], events[2]], {groups:[group], expand:[group.id]});
+  assert.match(renderText(r), /OpenCode · m1 · reasoning unknown · variant quick · 1 change/);
+  assert.deepEqual(r.bursts[0].metadataRows, [{eventId:'third', model:'m2', variant:'custom'}]);
+  assert.match(renderText(buildReport([call('human', 1, {threadId:undefined, harness:'human'})])), /GDLI session · 1 call\b/);
+});
+
+test('non-Codex transcript notes and saved findings show their harness', () => {
+  const events = [call('a', 0, {harness:'pi', toolCallId:'tool'})];
+  const id = buildReport(events).bursts[0].id;
+  const r = buildReport(events, {expand:[id]});
+  const note = {kind:'commentary', text:'Opening inventory', toolCallId:'tool', position:'before'};
+  const context = r.bursts[0].context = {harness:'pi', matched:1, calls:1, summary:'Inventory', evidence:[note], timeline:[note]};
+  const text = renderText(r), html = renderHtml(r, [{id:'F-one', claim:'Inventory', transcriptContext:[{burstId:id, context}]}]);
+  assert.match(text, /Pi transcript · 1\/1 tool calls linked/);
+  assert.match(html, /<strong title="Pi transcript">Agent update/);
+  assert.match(html, /<li><b>Earlier agent update<\/b> Opening inventory/);
+  for (const output of [text, html]) assert.doesNotMatch(output, /Codex|line undefined/);
+  note.locator = 'message 7, part 2';
+  note.line = 7;
+  assert.match(renderText(r), /Opening inventory \[message 7, part 2\]/);
+  assert.match(renderHtml(r), /Pi transcript · message 7, part 2/);
 });
 
 test('command rows use burst-relative times, duration bands and expandable escaped arguments', () => {

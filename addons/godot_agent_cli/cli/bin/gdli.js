@@ -11,9 +11,14 @@ const install = require('../src/install');
 const fmt = require('../src/format');
 const timing = require('../src/timing');
 const traceStore = require('../src/trace-store');
+const { capturesParameters } = require('../src/trace-privacy');
+const diagnostics = require('../src/trace-diagnostics');
 
 const META_VERBS = new Set(['launch', 'status', 'kill', 'check', 'install', 'help', 'verbs']);
 
+if (process.argv[2]?.startsWith('--gdli-trace-call=')) {
+  require('../src/trace-shell-binding').consume(process.argv, process.env);
+}
 const RAW_ARGS = process.argv.slice(2);
 const GLOBAL_VALUES = new Set(['--port', '--scene', '--godot', '--timeout', '--timewarning', '--intent']);
 // These server switches accept another flag immediately after them. --diff optionally
@@ -69,30 +74,40 @@ function logSession(mode) {
 }
 function flushPendingSession(logFile) {
   const p = sessionPendingPath();
-  if (!fs.existsSync(p)) return;
-  const marker = fs.readFileSync(p, 'utf8');
-  if (marker) fs.appendFileSync(logFile, marker);
-  fs.unlinkSync(p);
+  const claimed = p + '.' + randomUUID();
+  try { fs.renameSync(p, claimed); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  try {
+    const marker = fs.readFileSync(claimed, 'utf8');
+    if (marker) fs.appendFileSync(logFile, marker, { mode: 0o600 });
+  } finally { fs.rmSync(claimed, { force: true }); }
 }
 
 // Append a failed command to the per-project failure log (best-effort; never throws). A testing aid:
 // review .gdli/failures.log to see what went wrong this session. The session marker (if any) is flushed
 // just before the first failure of that session.
-function recordFailure(code, message, traceCode = code) {
+function recordFailure(traceCode) {
   if (tracesCommand) return;
   if (trace) trace.event.code = /^[a-zA-Z][a-zA-Z_0-9]{0,47}$/.test(traceCode) ? traceCode : 'other_error';
   try {
     const file = gdliLogPath();
     fs.mkdirSync(path.dirname(file), { recursive: true });
     flushPendingSession(file);
-    const cmd = RAW_ARGS.filter((a) => a !== '--json').join(' ');
-    fs.appendFileSync(file, `${new Date().toISOString()}\t${cmd}\t${code}: ${message}\n`);
-  } catch (e) { /* logging must never break the CLI */ }
+    const root = projectRoot();
+    const head = RAW_ARGS[commandIndex];
+    const verb = trace?.event.verb || (KNOWN_HEADS.has(head) ? head : 'unknown');
+    const cmd = capturesParameters(root) ? traceStore.displayCommand(RAW_ARGS) : 'gdli ' + verb;
+    // Runtime error text can echo arbitrary parameters, source code or credentials.
+    const category = /^[a-zA-Z][a-zA-Z_0-9]{0,47}$/.test(traceCode) ? traceCode : 'other_error';
+    fs.appendFileSync(file, `${new Date().toISOString()}\t${cmd}\t${category}\n`, { mode: 0o600 });
+  } catch (error) {
+    if (traceStore.status(projectRoot()).enabled) diagnostics.recordIssue(projectRoot(), 'write-failure-log', error);
+  }
 }
 
 // Print an error to the user AND record it to the failure log.
 function emitErr(code, message, opts) {
-  recordFailure(code, message);
+  recordFailure(code);
   fmt.printErr(code, message, opts.json);
 }
 
@@ -308,7 +323,7 @@ async function handleCheck(opts) {
     fmt.printLine('ok', opts.json, data);
     return 0;
   }
-  recordFailure('check', `${failures.length} script(s) failed to compile`);
+  recordFailure('check');
   if (opts.json) {
     const out = { ok: false, failures, errors: errLines };
     if (warning) out.warning = warning;
@@ -396,7 +411,10 @@ async function main() {
     note('launch', opts.inEditor || opts.editor ? 'editor' : 'game');
     const r = await launch.launch({ ...opts, saveTiming: true });
     if (r.ok === false) { emitErr('launch_failed', r.line, opts); return 1; }
-    if (r.launched) logSession(opts.inEditor ? 'in-editor' : r.mode);
+    if (r.launched) {
+      if (trace) trace.event.playtestBoundary = 'start';
+      logSession(opts.inEditor ? 'in-editor' : r.mode);
+    }
     const { launched, reused, pid, port, session, mode, warning } = r;
     fmt.printLine(r.line, opts.json, { launched, reused, pid, port, session, mode, warning });
     return 0;
@@ -413,6 +431,7 @@ async function main() {
     if (opts.all) opts.game = opts.editor = false;
     const r = await launch.kill(opts);
     if (r.ok === false) { emitErr('kill_failed', r.line, opts); return 1; }
+    if (trace && r.killed) trace.event.playtestBoundary = 'end';
     fmt.printLine(r.line, opts.json, { killed: !!r.killed });
     return 0;
   }
@@ -438,8 +457,15 @@ main()
   .catch((e) => {
     const json = process.argv.includes('--json');
     const code = e.code || 'client_error';
-    recordFailure(code, e.message, e.traceCode || code);
+    recordFailure(e.traceCode || code);
     traceStore.finish(trace, 1);
     fmt.printErr(code, e.message, json);
     process.exitCode = 1;
+  })
+  .finally(() => {
+    if (!tracesCommand && ['launch', 'kill'].includes(RAW_ARGS[commandIndex])) {
+      try {
+        if (diagnostics.issues(projectRoot()).length) process.stderr.write(diagnostics.notice + '\n');
+      } catch { /* Reporting must preserve gameplay output and exit status. */ }
+    }
   });

@@ -1,0 +1,5 @@
+{
+  "name": "gdli-traces",
+  "description": "Link direct GDLI shell calls to their Claude Code transcript.",
+  "version": "1.0.0"
+}

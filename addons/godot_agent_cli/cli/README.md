@@ -2,64 +2,6 @@
 
 Run these commands from the folder containing `project.godot`. If you installed the addon through Godot, you can use `node addons/godot_agent_cli/cli/bin/gdli.js` in place of `gdli`. For installation and plugin activation, see the [addon quickstart](../README.md).
 
-## Review GDLI usage
-
-Enable the recorder once in your project. Give the first command in a run a short purpose when it helps explain what you want to find out.
-
-```sh
-gdli traces enable
-gdli --intent "Find which control opens the inventory" inspect --editor --ui
-gdli traces report
-gdli traces view --context
-```
-
-`view` prints the path of a standalone HTML report. Open a burst to see the elapsed time from its first command, the invocation with arguments, target, execution time and outcome. Blue, orange and purple identify game, editor and both. The duration bands begin at 0, 10, 100 and 1,000 ms. Long command previews expand in place. Older recordings can show only the command name.
-
-Bursts, packets, patterns, findings and chats have stable three-word names. Copy a name from the report anywhere the corresponding ID is accepted. JSON keeps canonical IDs for scripts and citations. If a name matches two IDs, the CLI lists both so you can select one explicitly. Text and JSON summaries omit individual commands until you select a burst.
-
-```sh
-gdli traces report --thread current
-gdli traces report --trends
-gdli traces report --focus P-id --json
-gdli traces show B-id,B-other --outcome error
-gdli traces show B-id --rows 20 --offset 20
-gdli traces show B-id --context --full-commands
-gdli traces report --expand B-id,B-other --collapse B-other
-gdli traces report --exclude B-id
-```
-
-A burst groups calls from the same shell invocation, then nearby activity in the same chat. It can include an entire test script. The default report shows development traffic. Set `GDLI_TRACE_SOURCE=test` on your test runner so all its child processes inherit the label. Use `experiment` for reproductions and `review` for maintenance runs. Select a source with `--source`. Weekly trends cover observed calls and identified chats. A missing chat ID remains unattributed.
-
-### Explain the purpose of a burst
-
-Put `--intent "Check that the combat preview leaves AP unchanged"` on a launch or the first GDLI command for that question. Within the project, tracing source, Codex chat and GDLI playtest, later calls inherit the label. Change it when the goal changes. An untagged launch starts a fresh run, and `--intent=` clears the current label. Outside Codex, a named `GDLI_SESSION` carries intent between commands. An unnamed terminal run labels only the tagged invocation. Labels can contain up to 240 characters.
-
-`gdli traces show B-id --context` matches shell call IDs in the local Codex chat. Use `gdli traces view --context` for the offline HTML version. The burst title prefers the stated intent. Without a tag, the Codex summary quotes up to 160 characters from the public agent update preceding the first matched shell call, with the user request and shell status as fallbacks. Building the report requires no model call.
-
-Expand the burst to read public agent updates and any Codex-provided reasoning summaries alongside the commands. An update between a failed shell call and a retry appears once, in that gap. When one shell script runs several GDLI commands, its updates appear around the group. A command can have no accompanying message. The report marks partial or missing transcript matches. Filtered and paged command views keep the notes anchored to the visible commands. In expanded JSON, inline notes in `context.evidence` carry their transcript line, `anchorEventId`, and `position` before or after that command. The same array includes sampled request and shell-result citations. Context lookup runs on demand using the active or archived sessions under `CODEX_HOME` (default `~/.codex`).
-
-To preserve a conclusion about how the agent used a result, cite its packet and bursts with `gdli traces record --file finding.json --context`. That finding keeps a copy of the linked excerpts alongside the claim. A reviewer can check or correct the interpretation after the original transcript is gone.
-
-### Review an evidence packet
-
-1. A runner can check `gdli traces due --json` after a sprint, commit, or scheduled wake-up. Read `data.ready`. The default triggers are 30 new bursts across three identified chats, or a recurring error across three chats. Override the volume thresholds with `--min-bursts` and `--min-threads`. Use `--feature LABEL` to check for fresh evidence after a feature delivery. An explicit `prepare` can start a smaller pilot.
-2. Run `gdli traces prepare` to freeze new events and their burst membership. Repeating the command resumes the open packet. Use `gdli traces report --packet E-id` or `gdli traces show B-id --packet E-id` to revisit the same evidence after live logs rotate. The [investigation skill](../skills/gdli-review-evidence/SKILL.md) covers isolated experiments and importing their evidence before removing a worktree.
-3. Use `gdli traces record --file finding.json` to save a claim with its evidence. The input has `claim`, `packetId`, and one or more `burstIds`. A human can append a correction with `gdli traces correct F-id --note "reason"`. Open the full history with `gdli traces findings F-id` or regenerate `gdli traces view --packet E-id`. Finish examining a batch with `gdli traces finish E-id`, including when no change is justified.
-4. Use the [reconciliation skill](../skills/gdli-reconcile-improvements/SKILL.md) for a decision and the [independent review skill](../skills/gdli-check-improvement/SKILL.md) to check the candidate against a trusted base. `gdli traces health --base REF` measures changes in code, instructions, tests, dependencies and the maintainer standards. The reviewer records a keep, simplify or reject verdict and can revisit it after later development use.
-
-For headless runs, `gdli traces next --json` returns a single skill prompt when work is due. It also finds unfinished decisions and reviews after intake closes. A human correction reopens reconciliation. A runner can execute the following PowerShell from the project on each wake-up. Configure it for one run at a time per project. Each invocation starts a fresh agent for one stage and inherits your Codex configuration.
-
-```powershell
-$job = (gdli traces next --json | ConvertFrom-Json).data
-if ($job.ready) { $job.prompt | codex exec - }
-```
-
-### Storage and scope
-
-Capture is off until enabled. `gdli traces disable` stops future capture. `GDLI_TRACE=1` or `0` overrides the project preference for a process. The recorder stores metadata under `.gdli/traces/`; keep `.gdli/` local and ignored by version control. Live events have a 30-day window. Saved packets, findings and generated reports remain available until you remove them. Review traffic is excluded from capture for the `traces` commands themselves.
-
-The recorder reconstructs `gdli …` from the arguments Node received, including paths, parameters and inline scripts. Shell wrappers, original quoting and the contents of script files are unavailable. Common credential flags have their values masked. Other arguments, intent labels and transcript excerpts can contain project data. A generated HTML report embeds its expanded content, including linked excerpts when requested. GDLI's older `failures.log` separately records arguments and error messages. Tool stdout and private model reasoning are outside the report. Custom command authorship and task success require evidence beyond call counts.
-
 ## Inspect a scene
 
 Open a scene in the Godot editor, then run:
@@ -172,3 +114,16 @@ Module settings persist in the addon’s `config.json` and apply live. To add a 
 ## Use GDLI with a coding agent
 
 The addon includes skills for [development and debugging](../skills/gdli-develop-debug/SKILL.md), [playtesting](../skills/gdli-playtest-review/SKILL.md), and [extending GDLI](../skills/gdli-maintain-extend/SKILL.md). Point your agent at `addons/godot_agent_cli/skills/` or copy the skill folders into its project skills directory. For a first task, ask it to open a menu through player input and show you the screenshot and scene diff.
+
+## Review GDLI usage
+
+GDLI records command metadata locally by default. With a scene open in the editor, run:
+
+```sh
+gdli inspect --editor --depth 1
+gdli traces report
+```
+
+The report groups related calls into bursts. Copy a burst name into `gdli traces show BURST` to see its commands and outcomes. To review a playtest later, run `gdli traces prepare` to freeze the evidence, then `gdli traces view --packet PACKET` with the printed packet name. Open the HTML file at the path it prints. Use `gdli traces packets` to find earlier packets.
+
+Argument values are opt-in. For harness setup, transcript excerpts, privacy settings and the evaluator workflow, see the [tracing and evidence guide](docs/TRACING.md).

@@ -38,4 +38,4 @@ function matchesIdentity(actual, expected) {
     expected[key] == null || actual[key] === expected[key]);
 }
 
-module.exports = { currentSession, sessionDir, canonicalProject, sameProject, matchesIdentity };
+module.exports = { validSession, currentSession, sessionDir, canonicalProject, sameProject, matchesIdentity };

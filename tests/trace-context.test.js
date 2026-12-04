@@ -86,6 +86,16 @@ test('absent or mismatched transcripts never yield text from a nearby thread or 
   assert.deepEqual((await f.load()).evidence, []);
 });
 
+test('expanded context only requests the shell IDs on the selected page', async t => {
+  const f = fixture(t, ['first','second']);
+  f.write([call('first'), result('first'), call('second'), result('second')]);
+  const b = f.bursts[0];
+  b.events = [{toolCallId: 'second'}];
+  const context = await f.load();
+  assert.deepEqual([context.matched, context.calls], [1, 1]);
+  assert.deepEqual(context.evidence.map(e => e.toolCallId), ['second']);
+});
+
 test('a direct CLI call keeps its shell exit code and omits internal messages from the surrounding context', async t => {
   const f = fixture(t, ['call-direct']);
   f.write([

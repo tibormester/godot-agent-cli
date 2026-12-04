@@ -31,7 +31,10 @@ node addons/godot_agent_cli/cli/bin/gdli.js inspect --editor --depth 1
 | Guide | In the installed add-on | On GitHub |
 | --- | --- | --- |
 | Inspect, playtest, and debug | [CLI manual](cli/README.md) | [Read online](https://github.com/tibormester/godot-agent-cli/blob/main/addons/godot_agent_cli/cli/README.md) |
-| Review tool usage | [Local traces and evidence](cli/README.md#review-gdli-usage) | [Read online](https://github.com/tibormester/godot-agent-cli/blob/main/addons/godot_agent_cli/cli/README.md#review-gdli-usage) |
 | Run parallel playtests | [Named sessions](cli/README.md#run-parallel-sessions) | [Read online](https://github.com/tibormester/godot-agent-cli/blob/main/addons/godot_agent_cli/cli/README.md#run-parallel-sessions) |
 | Add a command for your game | [Plugin guide](cli/docs/PLUGINS.md) | [Read online](https://github.com/tibormester/godot-agent-cli/blob/main/addons/godot_agent_cli/cli/docs/PLUGINS.md) |
 | Give a coding agent a workflow | [Agent skills](skills/) | [Browse skills](https://github.com/tibormester/godot-agent-cli/tree/main/addons/godot_agent_cli/skills) |
+
+## Review a playtest
+
+After a gameplay command, run `gdli traces report` and copy a burst name into `gdli traces show BURST`. To save the evidence, run `gdli traces prepare`, copy its packet name into `gdli traces view --packet PACKET`, and open the HTML file it prints. Recording is on by default and argument values are opt-in. [Harness setup and tracing guide](cli/docs/TRACING.md)
