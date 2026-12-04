@@ -1,6 +1,6 @@
 {
   "name": "godot-agent-cli",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Agent-facing CLI that drives a live Godot project over TCP/NDJSON, bundled with the matching GDScript addon.",
   "license": "MIT",
   "author": "Tibor",
@@ -22,7 +22,9 @@
     "url": "https://github.com/tibormester/godot-agent-cli/issues"
   },
   "bin": {
-    "gdli": "cli/bin/gdli.js"
+    "godot-agent-cli": "cli/bin/gdli.js",
+    "gdli": "cli/bin/gdli.js",
+    "gdli-evolve": "cli/bin/gdli-evolve.js"
   },
   "files": [
     "cli",
@@ -30,6 +32,8 @@
     "modules",
     "skills",
     "tools",
+    "scripts",
+    "dist/gdli_evolution",
     "config.json",
     "plugin.cfg",
     "plugin.gd",
@@ -41,6 +45,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "package": "node scripts/package.mjs"
+    "package": "node scripts/package.mjs",
+    "prepack": "node scripts/stage-evolution.mjs"
   }
 }

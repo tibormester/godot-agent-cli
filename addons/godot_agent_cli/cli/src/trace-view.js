@@ -144,11 +144,15 @@ function renderHtml(report, findings = [], options = {}, pageFor) {
     const correction = revisions.filter(r => r.kind === 'correction').at(-1);
     const lead = [correction, latest !== correction && latest].filter(Boolean).map(r =>
       `<span class="meta">${esc(r.kind)} · ${esc(r.note?.slice(0, 120))}</span>`).join(' ');
-    const verdict = entry => entry.kind === 'guardrail' && entry.verdict ? '<p>Guardrail verdict · ' + esc(entry.verdict) + '</p>' : '';
-    const history = revisions.map(r => `<article><b>${esc(r.kind)}</b><span>${esc(r.at)} ${esc(r.by)}</span><p>${esc(r.note)}</p>${verdict(r)}
+    const outcome = entry => {
+      if (entry.kind === 'guardrail' && entry.verdict) return '<p>Guardrail verdict · ' + esc(entry.verdict) + '</p>';
+      if (entry.kind === 'decision' && entry.disposition) return '<p>Decision · ' + esc(entry.disposition) + '</p>';
+      return '';
+    };
+    const history = revisions.map(r => `<article><b>${esc(r.kind)}</b><span>${esc(r.at)} ${esc(r.by)}</span><p>${esc(r.note)}</p>${outcome(r)}
       ${r.packetId || r.burstIds?.length ? references(r.packetId || f.packetId, r.burstIds) : ''}${savedContext(r)}</article>`).join('');
     return `<details><summary>${aliasLabel(f.id)} <b>${esc(f.claim)}</b> ${lead}</summary><div class="body"><p>${esc(f.at)} ${esc(f.by)}</p>
-      ${f.note ? '<p>' + esc(f.note) + '</p>' : ''}${verdict(f)}${references(f.packetId, f.burstIds)}${savedContext(f)}${history}
+      ${f.note ? '<p>' + esc(f.note) + '</p>' : ''}${outcome(f)}${references(f.packetId, f.burstIds)}${savedContext(f)}${history}
       <p>Append a correction in the project and regenerate this report.</p><code class="command">gdli traces correct ${esc(aliasFor(f.id))} --note "Your correction"</code></div></details>`;
   }).join('');
   const weeks = (report.trends || []).map(w => `<tr><td>${w.week}</td><td>${w.calls}</td><td>${w.threads}</td><td>${w.unattributed}</td>

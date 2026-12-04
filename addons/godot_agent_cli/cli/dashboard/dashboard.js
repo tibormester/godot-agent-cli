@@ -2,6 +2,7 @@
   let pending, scheduled;
   let displayedPath = location.pathname + location.search;
   const applied = new WeakMap();
+  const commandPicker = '[data-call-filter-options="commands"]';
   const filterNames = new Set(['harness', 'outcome', 'from', 'to', 'includeReview', 'rows',
     'minDurationMs', 'maxDurationMs', 'target', 'command']);
 
@@ -35,15 +36,14 @@
     for (const selector of ['[data-filter-summary]', '[data-burst-actions]', '[data-burst-nav]', '[data-advanced-count]']) {
       main.querySelector(selector)?.replaceWith(next.querySelector(selector));
     }
-    const field = form.querySelector('[data-call-filter-options="commands"]');
+    const field = form.querySelector(commandPicker);
     if (field && form.elements.namedItem('version')?.value !== next.querySelector('input[name="version"]')?.value) {
-      const fresh = next.querySelector('[data-call-filter-options="commands"]');
-      const groups = new Map(Array.from(field.querySelectorAll('[data-command-group]'), group => [group.dataset.commandGroup, group.open]));
-      for (const group of fresh.querySelectorAll('[data-command-group]')) group.open = groups.get(group.dataset.commandGroup) ?? group.open;
+      const fresh = next.querySelector(commandPicker);
+      window.gdliControls.copyCommandPicker(field, fresh);
       const focused = field.contains(document.activeElement) && document.activeElement;
       field.replaceWith(fresh);
       if (focused) {
-        const replacement = [...fresh.querySelectorAll('input')].find(input => input.value === focused.value);
+        const replacement = [...fresh.querySelectorAll('[aria-label]')].find(control => control.getAttribute('aria-label') === focused.getAttribute('aria-label'));
         (replacement || fresh.querySelector('summary'))?.focus({preventScroll:true});
       }
     }
@@ -97,6 +97,11 @@
         return;
       }
       const pagerIndex = link ? [...main.querySelectorAll('.pager')].indexOf(link.closest('.pager')) : -1;
+      const currentPicker = main.querySelector(commandPicker), nextPicker = next.querySelector(commandPicker);
+      if (currentPicker && nextPicker && ['id', 'packet'].every(name =>
+        currentPicker.form.elements.namedItem(name)?.value === nextPicker.form.elements.namedItem(name)?.value)) {
+        window.gdliControls.copyCommandPicker(currentPicker, nextPicker);
+      }
       main.replaceWith(next);
       document.querySelector('.primary-nav').replaceWith(doc.querySelector('.primary-nav'));
       initializeFilters(next);
@@ -198,7 +203,7 @@
   initializeFilters(document);
   window.gdliControls.enhance(document);
   document.addEventListener('input', event => {
-    if (event.target.matches('[data-date-part]')) return;
+    if (event.target.matches('[data-date-part], [data-command-search]')) return;
     const form = event.target.closest?.('form[data-filter-delay]');
     if (form) filter(form, false);
   });

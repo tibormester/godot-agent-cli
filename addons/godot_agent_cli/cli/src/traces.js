@@ -26,6 +26,7 @@ const HELP = `gdli traces · project-local observability
     --focus P-id | --thread ID|current | --source development|test|experiment|review|all
     --limit N | --packet E-id     Change the view size or inspect frozen evidence.
     --trends                      Compare weekly activity, failures and script usage.
+    --include-review              Include marked review calls in the live development sample.
     --context                     Show linked public harness messages between commands.
     --full-commands               Print unabridged command arguments in expanded text rows.
     --profile                     Include elapsed time and trace read counts.
@@ -45,7 +46,7 @@ Project metadata capture defaults to on. Parameter capture defaults to off.
 Use GDLI_TRACE_SOURCE=test, review or experiment on child processes.
 Every command accepts --json. Plain reports are regenerated for each selection.`;
 
-const detail = ['outcome', 'rows', 'offset', 'context', 'full-commands', 'profile', 'reindex'];
+const detail = ['outcome', 'rows', 'offset', 'context', 'full-commands', 'profile', 'reindex', 'include-review'];
 const projections = ['expand', 'collapse', 'exclude', 'focus', 'thread', 'source', 'limit', 'packet', 'trends', ...detail];
 const flags = {
   help: [], enable: [], disable: [], parameters: [], status: ['clear-errors'], dashboard: ['port'],
@@ -54,7 +55,7 @@ const flags = {
   prepare: ['feature', 'source', 'from'],
   packets: ['limit', 'offset'], finish: [], record: ['file', 'context'], findings: ['limit', 'offset'], correct: ['note'], health: ['base']
 };
-const booleanFlags = new Set(['trends', 'context', 'full-commands', 'clear-errors', 'profile', 'reindex']);
+const booleanFlags = new Set(['trends', 'context', 'full-commands', 'clear-errors', 'profile', 'reindex', 'include-review']);
 function optionsFor(command, args) {
   if (!Object.hasOwn(flags, command)) throw new Error('Unknown traces command: ' + command + '. Run gdli traces help.');
   const options = { json: { type: 'boolean' } };
@@ -81,11 +82,11 @@ function preview(s, max = 150) {
 function findingSummary(f) {
   const last = f.revisions.at(-1);
   return { id: f.id, alias: aliasFor(f.id), source: f.source, claim: preview(f.claim), latest: last?.kind || 'finding',
-    update: last ? preview(last.note) : undefined, verdict: last?.verdict, revisions: f.revisions.length };
+    update: last ? preview(last.note) : undefined, verdict: last?.verdict, disposition: last?.disposition, revisions: f.revisions.length };
 }
 function findingLine(f) {
   return f.alias + (f.source ? ' · ' + f.source : '') + ' · ' + f.claim +
-    (f.update ? '\n  ' + [f.latest, f.verdict, f.update].filter(Boolean).join(' · ') : '');
+    (f.update ? '\n  ' + [f.latest, f.verdict || f.disposition, f.update].filter(Boolean).join(' · ') : '');
 }
 async function citedContext(root, input) {
   if (!input?.packetId || !Array.isArray(input.burstIds) || !input.burstIds.length) {
@@ -174,7 +175,8 @@ async function run(root, args) {
     if (current && !thread && !gdliSession) throw new Error('No usable chat or GDLI session is available in this shell');
     const alias = v.thread !== 'current' && /^[a-z]+-[a-z]+-[a-z]+$/.test(thread || '');
     const limit = numberOption(v.limit, 'limit'), rows = numberOption(v.rows, 'rows'), offset = numberOption(v.offset, 'offset', 0);
-    const events = packet ? packet.events : readReportEvents(root, {source, thread: alias ? undefined : thread, metrics, reindex: v.reindex});
+    let events = packet ? packet.events : readReportEvents(root, {source, thread: alias ? undefined : thread, metrics, reindex: v.reindex});
+    if (!packet && source === 'development' && !v['include-review']) events = events.filter(e => !e.reviewActivity);
     if (packet && metrics) metrics.metadataRows = events.length;
     if (alias) {
       thread = resolveAlias(thread, events.map(e => e.threadId).filter(Boolean), 'chat');
@@ -249,11 +251,11 @@ async function run(root, args) {
   } else if (command === 'findings') {
     if (id) {
       const f = review.finding(root, id);
-      const lines = [aliasFor(f.id) + ' · ' + f.claim, aliasFor(f.packetId) + ' · ' + f.burstIds.map(aliasFor).join(', ')];
+      const lines = [aliasFor(f.id) + ' · revision ' + f.revision + ' · ' + f.claim, aliasFor(f.packetId) + ' · ' + f.burstIds.map(aliasFor).join(', ')];
       if (f.note) lines.push(f.note);
       lines.push(...contextLines(f));
       for (const r of f.revisions) {
-        lines.push([r.kind, r.verdict, r.by, r.note, r.packetId && aliasFor(r.packetId), r.burstIds?.map(aliasFor).join(', ')].filter(Boolean).join(' · '));
+        lines.push([r.kind, r.verdict || r.disposition, r.by, r.note, r.packetId && aliasFor(r.packetId), r.burstIds?.map(aliasFor).join(', ')].filter(Boolean).join(' · '));
         lines.push(...contextLines(r));
       }
       print(lines.join('\n'), { ...f, alias: aliasFor(f.id) });

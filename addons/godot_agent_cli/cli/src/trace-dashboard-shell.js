@@ -30,7 +30,7 @@ function createShell(root, session) {
 
   function open() {
     const env = {...process.env, GDLI_SESSION:session, GDLI_HARNESS:'human',
-      GDLI_TRACE_SOURCE:'development', GDLI_TRACE_REVIEW:'0', TERM:'dumb',
+      TERM:'dumb',
       GDLI_DASHBOARD_NODE:process.execPath, GDLI_DASHBOARD_CLI:path.resolve(__dirname, '../bin/gdli.js')};
     const shell = spawn(windows ? 'powershell.exe' : '/bin/sh',
       windows ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', '-'] : ['-s'],

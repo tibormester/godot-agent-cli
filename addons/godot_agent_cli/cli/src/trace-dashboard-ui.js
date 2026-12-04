@@ -150,10 +150,12 @@ function commandCheckboxes(paths, enabled) {
       level = level.get(word);
     }
   }
-  function render(level, parent) {
-    return `<ul class="command-filter-tree" role="list">${Array.from(level, ([word, children]) => {
+  function render(level, parent, id) {
+    return `<ul class="command-filter-tree" role="list"${id ? ` id="${id}"` : ''}>${Array.from(level, ([word, children]) => {
       const path = parent ? parent + ' ' + word : word;
-      return `<li><label><input type="checkbox" name="command" value="${esc(path)}" data-command-parent="${esc(parent)}" aria-label="${esc(path)}"${enabled(path) ? ' checked' : ''}>${esc(word)}</label>${children.size ? render(children, path) : ''}</li>`;
+      const childId = children.size ? 'command-children-' + Buffer.from(path).toString('base64url') : '';
+      const toggle = childId ? `<button type="button" class="command-filter-toggle" data-command-toggle="${esc(path)}" aria-label="Subcommands of ${esc(path)}" aria-controls="${childId}" aria-expanded="true" hidden></button>` : '';
+      return `<li><div class="command-filter-row"><label><input type="checkbox" name="command" value="${esc(path)}" data-command-parent="${esc(parent)}" aria-label="${esc(path)}"${enabled(path) ? ' checked' : ''}>${esc(word)}</label>${toggle}</div>${childId ? render(children, path, childId) : ''}</li>`;
     }).join('')}</ul>`;
   }
   return render(tree, '');
@@ -182,7 +184,10 @@ function advancedCallFilters(burst, q, registry) {
       <fieldset><legend>Targets</legend>
         <div class="target-options">${targets.map(([value, label]) => `<label><input class="visually-hidden" type="checkbox" name="target" value="${value}"${selectedTargets.has(value) ? ' checked' : ''}>${label}</label>`).join('')}</div>
       </fieldset>
-      <fieldset data-call-filter-options="commands"><legend>Commands</legend><div class="command-filter-groups">${commands}</div></fieldset>
+      <fieldset data-call-filter-options="commands"><legend>Commands</legend>
+        <div class="command-filter-search" hidden><input type="search" data-command-search aria-label="Search commands" placeholder="Search commands…" autocomplete="off" spellcheck="false"></div>
+        <div class="command-filter-groups">${commands}<p class="command-filter-empty" data-command-empty role="status" hidden>No commands match your search.</p></div>
+      </fieldset>
     </div></details>`;
 }
 

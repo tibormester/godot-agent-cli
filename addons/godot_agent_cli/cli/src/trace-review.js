@@ -3,6 +3,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { buildReport, short } = require('./trace-report');
 const { resolveAlias } = require('./trace-alias');
+const { withFindingLock } = require('./trace-finding-lock');
 const { SOURCES, SLOT, PACKET, store, directory, read, publish, issue, validateSource, validTime,
   cacheFile, cacheRead, cacheWrite, stamp,
   allEntries, catalog, priorOutcomes, loadPacket, packetFile, packetById, packetSummaries,
@@ -10,6 +11,23 @@ const { SOURCES, SLOT, PACKET, store, directory, read, publish, issue, validateS
 const KINDS = ['experiment', 'correction', 'decision', 'verification', 'guardrail'];
 const FINDING = /^F-[a-f0-9-]{36}$/;
 const VERDICTS = ['keep', 'simplify', 'reject'];
+const DISPOSITIONS = ['accept', 'reject', 'defer', 'merge'];
+
+// Before structured dispositions, all decisions were handed to an independent checker.
+function reviewSkill(entry) {
+  if (entry?.kind === 'decision') {
+    return entry.disposition === undefined || entry.disposition === 'accept' ? 'gdli-check-improvement' : null;
+  }
+  if (entry?.kind === 'guardrail') {
+    if (!VERDICTS.includes(entry.verdict)) return 'gdli-check-improvement';
+    if (entry.verdict !== 'simplify') return null;
+  }
+  return 'gdli-reconcile-improvements';
+}
+
+function lastReviewEntry(finding) {
+  return finding.revisions.filter(entry => entry.kind !== 'verification').at(-1);
+}
 
 function packetList(root, source) {
   const entries = source ? catalog(root, source).entries : allEntries(root);
@@ -25,7 +43,7 @@ function evidence(root, events, options = {}) {
   const previous = priorOutcomes(root, source, archive.entries, selected);
   const dayAgo = Date.now() - 86400000;
   const fresh = selected.filter(e => previous.get(e.id) !== e.outcome &&
-    (e.outcome !== 'unknown' || Date.parse(e.at) < dayAgo));
+    (options.importing || e.outcome !== 'unknown' || Date.parse(e.at) < dayAgo));
   const report = buildReport(fresh, { source, limit: Math.max(1, fresh.length) });
   const threads = new Set(fresh.map(e => e.threadId).filter(Boolean)).size;
   const standalone = report.bursts.filter(b => !b.threadId).length;
@@ -49,6 +67,7 @@ function prepare(root, events, options = {}, retry = true) {
     if (options.importing) {
       const ids = new Set(events.filter(e => e.source === open.source).map(e => e.id));
       if (!open.events.some(e => ids.has(e.id))) throw new Error('Finish the open experiment packet ' + open.id + ' before importing another worktree');
+      if (state.fresh.length) throw new Error('The worktree has ' + state.fresh.length + ' additional or updated experiment calls. Finish ' + open.id + ' and import again before removing the worktree.');
     }
     return open;
   }
@@ -95,6 +114,7 @@ function readFinding(root, id, slots) {
       if (!value || !validTime(value.at)) throw new Error('Invalid review timestamp');
       if (original && (value.id !== id || typeof value.claim !== 'string' || !value.claim.trim())) throw new Error('Invalid original claim');
       if (!original && (!KINDS.includes(value.kind) || typeof value.note !== 'string' || !value.note.trim())) throw new Error('Invalid revision kind or note');
+      if (value.disposition !== undefined && (value.kind !== 'decision' || !DISPOSITIONS.includes(value.disposition))) throw new Error('Invalid decision disposition');
       if (value.source !== undefined && !SOURCES.includes(value.source)) throw new Error('Invalid review source');
       if (original || value.packetId !== undefined || value.burstIds !== undefined) {
         if (typeof value.packetId !== 'string' || !PACKET.test(value.packetId) || !Array.isArray(value.burstIds) || !value.burstIds.length ||
@@ -121,17 +141,19 @@ function readFinding(root, id, slots) {
     issue(root, 'read-finding', error, dir);
     warnings.push(error.message);
   }
-  const result = {...entries[0], revisions: entries.slice(1)};
+  const result = {...entries[0], revision: nextRevision - 1, revisions: entries.slice(1)};
   if (warnings.length) result.warnings = warnings;
   Object.defineProperty(result, 'nextRevision', {value: nextRevision});
   return result;
 }
-function finding(root, id) {
+function findingId(root, id) {
   if (typeof id !== 'string') throw new Error('Supply a finding ID or alias');
-  if (!FINDING.test(id)) {
-    const known = directory(root, store(root, 'findings'), 'read-finding') || [];
-    id = resolveAlias(id, known.filter(name => FINDING.test(name)), 'finding');
-  }
+  if (FINDING.test(id)) return id;
+  const known = directory(root, store(root, 'findings'), 'read-finding') || [];
+  return resolveAlias(id, known.filter(name => FINDING.test(name)), 'finding');
+}
+function finding(root, id) {
+  id = findingId(root, id);
   const files = directory(root, store(root, 'findings', id), 'read-finding') || [];
   return readFinding(root, id, files.filter(name => SLOT.test(name)));
 }
@@ -154,15 +176,15 @@ function findingHeaders(root, {source, packetId} = {}) {
       const slots = files.filter(name => SLOT.test(name));
       const version = slots.map(slot => slot + '/' + stamp(path.join(dir, slot))).join('|');
       let head = before[id];
-      if (head?.stamp !== version || (!head.invalid && (!validTime(head.at) || !Array.isArray(head.packetIds) || typeof head.claim !== 'string'))) {
+      if (head?.stamp !== version || (!head.invalid && (!Number.isSafeInteger(head.revision) || !validTime(head.at) || !Array.isArray(head.packetIds) || typeof head.claim !== 'string'))) {
         dirty = true;
         try {
           const f = readFinding(root, id, slots);
-          const last = f.revisions.filter(r => r.kind !== 'verification').at(-1);
-          head = {stamp: version, at: f.revisions.at(-1)?.at || f.at, source: f.source,
+          const last = lastReviewEntry(f);
+          head = {stamp: version, revision: f.revision, at: f.revisions.at(-1)?.at || f.at, source: f.source,
             claim: short(f.claim.replace(/\s+/g, ' '), 170), latestKind: f.revisions.at(-1)?.kind,
             packetIds: [...new Set([f.packetId, ...f.revisions.map(r => r.packetId).filter(Boolean)])],
-            kind: last?.kind, verdict: last?.verdict, incomplete: Boolean(f.warnings?.length)};
+            kind: last?.kind, verdict: last?.verdict, disposition: last?.disposition, incomplete: Boolean(f.warnings?.length)};
         } catch (error) {
           issue(root, 'read-finding', error, dir);
           head = {stamp: version, invalid: true};
@@ -205,13 +227,13 @@ function findings(root, options) {
 function nextJob(root, events, options = {}) {
   const { due, entries } = evidence(root, events, options);
   const finished = new Set(entries.filter(p => p.finished).map(p => p.id));
-  let skill, subject, findingId;
+  let skill, subject, findingId, expectedRevision;
   for (const f of findingHeaders(root, {source: due.source})) {
     if (f.incomplete || !finished.has(f.packetIds[0])) continue;
-    if (f.kind === 'guardrail' && ['keep', 'reject'].includes(f.verdict)) continue;
-    const needsVerdict = f.kind === 'guardrail' && !VERDICTS.includes(f.verdict);
-    skill = f.kind === 'decision' || needsVerdict ? 'gdli-check-improvement' : 'gdli-reconcile-improvements';
+    skill = reviewSkill(f);
+    if (!skill) continue;
     findingId = f.id;
+    expectedRevision = f.revision;
     subject = 'finding ' + f.id;
     break;
   }
@@ -226,16 +248,19 @@ function nextJob(root, events, options = {}) {
     JSON.stringify(require.resolve('../bin/gdli.js')) + ' for gdli commands.';
   if (skill === 'gdli-review-evidence') {
     prompt += ' Prepare with --source ' + due.source + (options.feature ? ' and feature label ' + JSON.stringify(options.feature) : '') + '.';
+  } else {
+    prompt += ' Your assignment covers finding revision ' + expectedRevision + '. Include "expectedRevision": ' +
+      expectedRevision + ' in your decision or guardrail JSON. If that revision changed, stop and request a fresh job.';
   }
   prompt += ' Record the outcome through the GDLI review commands. End this run after this stage.';
-  return { ready: true, skill, subject, findingId, packetId: skill === 'gdli-review-evidence' ? due.pendingPacket : undefined, prompt };
+  return { ready: true, skill, subject, findingId, expectedRevision, packetId: skill === 'gdli-review-evidence' ? due.pendingPacket : undefined, prompt };
 }
 function record(root, input, transcriptContext) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Expected a finding or revision object');
   const attributed = input.by === undefined ? {} : { by: requiredText(input.by, 'by', 100) };
   const at = new Date().toISOString();
   if (input.findingId === undefined) {
-    if (input.kind !== undefined || input.verdict !== undefined) throw new Error('Supply findingId to record a revision or verdict');
+    if (['kind', 'verdict', 'disposition', 'expectedRevision'].some(key => input[key] !== undefined)) throw new Error('Supply findingId to record a revision or verdict');
     const id = 'F-' + randomUUID();
     const first = { id, at, ...attributed, ...references(root, input), claim: requiredText(input.claim, 'claim', 1600) };
     if (transcriptContext?.length) first.transcriptContext = transcriptContext;
@@ -243,7 +268,11 @@ function record(root, input, transcriptContext) {
     if (!publish(store(root, 'findings', id, '00000000.json'), first)) throw new Error('Finding ID already exists. Retry the record command.');
     return { id, revision: 0, kind: 'finding' };
   }
-  const current = finding(root, input.findingId);
+  const id = findingId(root, input.findingId);
+  return withFindingLock(root, id, () => appendRevision(root, finding(root, id), input, at, attributed, transcriptContext));
+}
+
+function appendRevision(root, current, input, at, attributed, transcriptContext) {
   if (!KINDS.includes(input.kind)) throw new Error('Choose a revision kind: ' + KINDS.join(', '));
   const refs = input.packetId !== undefined || input.burstIds !== undefined ? references(root, input) : {};
   const revision = current.nextRevision;
@@ -253,6 +282,19 @@ function record(root, input, transcriptContext) {
   if (input.kind === 'guardrail' || input.verdict !== undefined) {
     if (input.kind !== 'guardrail' || !VERDICTS.includes(input.verdict)) throw new Error('A guardrail verdict is required: keep, simplify, or reject');
     value.verdict = input.verdict;
+  }
+  if (input.kind === 'decision' || input.disposition !== undefined) {
+    if (input.kind !== 'decision' || !DISPOSITIONS.includes(input.disposition)) throw new Error('A decision disposition is required: accept, reject, defer, or merge');
+    value.disposition = input.disposition;
+  }
+  if (input.kind === 'decision' || input.kind === 'guardrail' || input.expectedRevision !== undefined) {
+    if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) throw new Error('Supply the expectedRevision from the job or finding you reviewed.');
+    if (input.expectedRevision !== current.revision) throw new Error('Finding changed since revision ' + input.expectedRevision + '. Read the new history and request a fresh job.');
+    if (current.warnings?.length) throw new Error('Repair the incomplete finding history before reviewing it.');
+    value.expectedRevision = input.expectedRevision;
+  }
+  if (input.kind === 'guardrail' && reviewSkill(lastReviewEntry(current)) !== 'gdli-check-improvement') {
+    throw new Error('The finding has no candidate awaiting an independent checker.');
   }
   const slot = String(revision).padStart(8, '0') + '.json';
   if (!publish(store(root, 'findings', current.id, slot), value)) throw new Error('Finding changed concurrently. Read it and retry.');

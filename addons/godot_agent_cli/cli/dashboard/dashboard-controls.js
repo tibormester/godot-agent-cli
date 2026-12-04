@@ -1,5 +1,6 @@
 (() => {
   const widths = new WeakMap();
+  const commandSearches = new WeakMap();
   let openDate;
 
   function fitCommands(row) {
@@ -54,6 +55,7 @@
     const row = scope.querySelector('[data-command-counts]');
     observer.disconnect();
     if (row) observer.observe(row);
+    for (const control of scope.querySelectorAll('.command-filter-search, [data-command-toggle]')) control.hidden = false;
   }
 
   function closeDate() {
@@ -103,9 +105,80 @@
     text.dispatchEvent(new Event('input', {bubbles:true}));
   }
 
+  const commandPicker = '[data-call-filter-options="commands"]';
+  const commandGroups = field => field.querySelectorAll('[data-command-group]');
+  const commandToggles = field => field.querySelectorAll('[data-command-toggle]');
+
+  function setCommandBranch(toggle, open) {
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.parentElement.nextElementSibling.hidden = !open;
+  }
+
+  function commandExpansion(field) {
+    return {
+      groups: new Map(Array.from(commandGroups(field), group => [group.dataset.commandGroup, group.open])),
+      branches: new Map(Array.from(commandToggles(field), button => [button.dataset.commandToggle, button.getAttribute('aria-expanded') === 'true'])),
+    };
+  }
+
+  function restoreCommandExpansion(field, state) {
+    for (const group of commandGroups(field)) group.open = state.groups.get(group.dataset.commandGroup) ?? group.open;
+    for (const toggle of commandToggles(field)) {
+      if (state.branches.has(toggle.dataset.commandToggle)) setCommandBranch(toggle, state.branches.get(toggle.dataset.commandToggle));
+    }
+  }
+
+  function matchCommandTree(list, terms, groupName) {
+    let hasMatch = false;
+    for (const item of list.children) {
+      const row = item.firstElementChild;
+      const children = row.nextElementSibling;
+      const childMatch = children && matchCommandTree(children, terms, groupName);
+      const name = groupName + ' ' + row.querySelector('input').value.toLowerCase();
+      item.hidden = !(childMatch || terms.every(term => name.includes(term)));
+      if (childMatch) setCommandBranch(row.querySelector('[data-command-toggle]'), true);
+      hasMatch ||= !item.hidden;
+    }
+    return hasMatch;
+  }
+
+  function searchCommands(input) {
+    const field = input.closest(commandPicker);
+    const terms = input.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const previous = commandSearches.get(field);
+    const empty = field.querySelector('[data-command-empty]');
+    if (!terms.length) {
+      if (!previous) return;
+      for (const item of field.querySelectorAll('[data-command-group], .command-filter-tree li')) item.hidden = false;
+      restoreCommandExpansion(field, previous);
+      commandSearches.delete(field);
+      empty.hidden = true;
+      return;
+    }
+    if (!previous) commandSearches.set(field, commandExpansion(field));
+    let found = false;
+    for (const group of commandGroups(field)) {
+      const title = group.querySelector('summary').textContent.toLowerCase();
+      const matches = matchCommandTree(group.querySelector('ul'), terms, title);
+      group.hidden = !matches;
+      group.open = matches;
+      found ||= matches;
+    }
+    empty.hidden = found;
+  }
+
+  function copyCommandPicker(previous, next) {
+    restoreCommandExpansion(next, commandSearches.get(previous) || commandExpansion(previous));
+    const input = next.querySelector('[data-command-search]');
+    if (!input) return;
+    input.value = previous.querySelector('[data-command-search]')?.value || '';
+    searchCommands(input);
+  }
+
   document.addEventListener('input', dateChanged);
   document.addEventListener('change', dateChanged);
   document.addEventListener('input', ({target}) => {
+    if (target.matches('[data-command-search]')) searchCommands(target);
     if (!target.matches('input[data-command-parent]')) return;
     for (const child of target.closest('li').querySelectorAll('ul input[data-command-parent]')) {
       child.checked = target.checked;
@@ -113,6 +186,8 @@
   });
   document.addEventListener('click', event => {
     const target = event.target;
+    const branch = target.closest('[data-command-toggle]');
+    if (branch) setCommandBranch(branch, branch.getAttribute('aria-expanded') === 'false');
     const more = target.closest('[data-command-more]');
     if (more) {
       more.setAttribute('aria-expanded', String(more.getAttribute('aria-expanded') === 'false'));
@@ -128,6 +203,15 @@
     if (advanced && !advanced.contains(target)) advanced.open = false;
   });
   document.addEventListener('keydown', event => {
+    if (event.target.matches('[data-command-search]')) {
+      if (event.key === 'Enter') event.preventDefault();
+      if (event.key === 'Escape' && event.target.value) {
+        event.preventDefault();
+        event.target.value = '';
+        searchCommands(event.target);
+        return;
+      }
+    }
     if (event.key !== 'Escape') return;
     if (openDate?.contains(event.target)) {
       const toggle = openDate.querySelector('[data-calendar-toggle]');
@@ -141,5 +225,5 @@
     }
   });
 
-  window.gdliControls = {enhance};
+  window.gdliControls = {enhance, copyCommandPicker};
 })();

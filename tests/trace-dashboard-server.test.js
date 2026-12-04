@@ -69,6 +69,11 @@ test('burst advanced filters round-trip through links and validate HTTP queries'
   const html = await response.text();
   assert.match(html, /<details class="advanced-filters" open>/);
   assert.doesNotMatch(html, />Refresh<|[?&]refresh=1/);
+  assert.match(html, /type="search" data-command-search aria-label="Search commands"/);
+  const factory = html.match(/data-command-toggle="cns factory" aria-label="Subcommands of cns factory" aria-controls="([^"]+)" aria-expanded="true"/);
+  assert.ok(factory);
+  assert.ok(html.includes(`id="${factory[1]}"`));
+  assert.doesNotMatch(html, /data-command-toggle="cns factory step"/);
   assert.match(html, /name="command" value="node" data-command-parent="" aria-label="node" checked/);
   assert.match(html, /name="command" value="node get" data-command-parent="node" aria-label="node get" checked/);
   assert.match(html, /data-command-group="cns">/);

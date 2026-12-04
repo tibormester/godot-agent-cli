@@ -1,7 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
-const { currentSession } = require('./sessions');
+const { currentSession, sameProject } = require('./sessions');
+const { projectRevision, evolutionEnabled } = require('./trace-revision');
 const { harnessIdentity, captureIdentity } = require('./trace-harness');
 const {saveMetadata} = require('./trace-metadata');
 const { capturesParameters } = require('./trace-privacy');
@@ -60,6 +61,20 @@ function publish(file, event) {
   // Unique path per invocation. Concurrent processes never share an append or an update.
   fs.writeFileSync(file + '.tmp', JSON.stringify(event) + '\n', { mode: 0o600 });
   fs.renameSync(file + '.tmp', file);
+}
+
+// A constant-size wake signal survives editor restarts. One rename makes the
+// complete notification visible to a directory watcher on Windows and POSIX.
+function signalActivity(trace, phase) {
+  if (!trace.notifyEvolution) return;
+  const file = path.join(trace.root, '.gdli', 'evolution', 'activity.json');
+  const temp = file + '.' + trace.event.id + '.tmp';
+  try {
+    fs.mkdirSync(path.dirname(file), {recursive:true});
+    fs.writeFileSync(temp, JSON.stringify({id:trace.event.id, at:Date.now(), phase}), {mode:0o600});
+    fs.renameSync(temp, file);
+  } catch (error) { recordIssue(trace.root, 'notify-evolution', error, file); }
+  finally { try { fs.rmSync(temp, {force:true}); } catch {} }
 }
 
 // Node receives arguments after the shell has expanded them. JSON quoting preserves spaces,
@@ -149,6 +164,11 @@ function start(root, verb, args) {
       ...(process.env.GDLI_TRACE_REVIEW === '1' && {reviewActivity:true}),
       verb, target: 'auto', outcome: 'unknown', stage: 'start', code: null,
     };
+    const evolution = evolutionEnabled(root);
+    const checkoutRevision = projectRevision(root, evolution);
+    const localRevision = checkoutRevision && sameProject(path.resolve(__dirname, '..'), path.join(root, 'addons/godot_agent_cli/cli'))
+      ? checkoutRevision : undefined;
+    if (localRevision) event.projectRevision = localRevision;
     if (settings.captureParameters && args) event.command = displayCommand(args);
     let scope;
     try { scope = intentFile(root, event); } catch { /* Still record invalid session selections. */ }
@@ -165,10 +185,21 @@ function start(root, verb, args) {
       try { pruneExpired(events); } catch (error) { recordIssue(root, 'expire-events', error); }
     }
     event.stage = 'parse';
-    return { event, file, started, scope, root, captureParameters: settings.captureParameters };
+    const trace = {event, file, started, scope, root, checkoutRevision, localRevision, captureParameters:settings.captureParameters,
+      notifyEvolution:evolution && event.source === 'development' && !event.reviewActivity};
+    signalActivity(trace, 'start');
+    return trace;
   } catch (error) {
     recordIssue(root, 'start-recording', error, error.path || path.join(traceDir(root), 'events'));
     return null; // Observability must not interrupt gameplay or alter CLI output.
+  }
+}
+
+function runtimeRevision(trace, reply) {
+  if (!trace) return;
+  delete trace.event.projectRevision;
+  if (trace.checkoutRevision && reply?.projectRevision === trace.checkoutRevision && sameProject(trace.root, reply.project)) {
+    trace.event.projectRevision = trace.checkoutRevision;
   }
 }
 
@@ -179,6 +210,7 @@ function finish(trace, exitCode) {
     event.durationMs = Math.max(0, Math.round(performance.now() - trace.started));
     event.outcome = exitCode === 0 ? 'ok' : 'error';
     publish(trace.file, event);
+    signalActivity(trace, 'finish');
   } catch (error) { recordIssue(trace.root, 'finish-recording', error, trace.file); }
 }
 
@@ -190,4 +222,4 @@ function readEvents(root, options) {
   return readReportEvents(root, options).map(row => ({...row}));
 }
 
-module.exports = { cutoffDay, readEvents, readReportEvents, setEnabled, status, start, setIntent, finish, displayCommand };
+module.exports = { cutoffDay, readEvents, readReportEvents, setEnabled, status, start, setIntent, finish, displayCommand, runtimeRevision };

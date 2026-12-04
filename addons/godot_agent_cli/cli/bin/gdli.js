@@ -42,6 +42,16 @@ function note(stage, target) {
   if (!trace) return;
   trace.event.stage = stage;
   if (target) trace.event.target = target;
+  if (stage === 'connect' || stage === 'launch') traceStore.runtimeRevision(trace);
+  if (stage === 'local' && trace.localRevision) trace.event.projectRevision = trace.localRevision;
+}
+
+function tracedOptions(opts, target, rest) {
+  const options = timing.sendOptions(opts, target, rest);
+  if (trace?.checkoutRevision) {
+    options.onTrace = metadata => traceStore.runtimeRevision(trace, metadata);
+  }
+  return options;
 }
 
 function noteVerb(name, rest) {
@@ -248,7 +258,7 @@ async function handleHelp(rest, opts) {
     fmt.printLine(fmt.STATIC_USAGE, opts.json, { usage: 'offline' });
     return 0;
   }
-  const registry = await fetchRegistry(instance.port, timing.sendOptions(opts, instance.mode));
+  const registry = await fetchRegistry(instance.port, tracedOptions(opts, instance.mode));
   note('lookup', instance.mode);
   if (verbName) {
     const v = registry.find((x) => x.name === verbName);
@@ -266,7 +276,7 @@ async function handleHelp(rest, opts) {
 async function handleVerbs(opts) {
   const registry = await withInstance(['verbs'], opts, (instance) => {
     note('lookup', instance.mode);
-    return fetchRegistry(instance.port, timing.sendOptions(opts, instance.mode));
+    return fetchRegistry(instance.port, tracedOptions(opts, instance.mode));
   });
   fmt.printLine(fmt.renderRegistry(registry), opts.json, registry);
   return 0;
@@ -300,7 +310,7 @@ async function handleCheck(opts) {
   if (instance) {
     const target = instance.mode || targetForPort(instance.port);
     note('check', target);
-    const res = await send(instance.port, 'check', {}, undefined, timing.sendOptions(opts, target));
+    const res = await send(instance.port, 'check', {}, undefined, tracedOptions(opts, target));
     if (!res.ok) { emitErr(res.err.code, res.err.message, opts); return 1; }
     failures = res.data && res.data.failures;
     if (!launch.isFailureList(failures)) {
@@ -340,7 +350,7 @@ async function handleCheck(opts) {
 async function handleServerVerb(rest, opts) {
   const { name, res } = await withInstance(rest, opts, async (source) => {
     note('lookup', source.mode);
-    const registry = await fetchRegistry(source.port, timing.sendOptions(opts, source.mode));
+    const registry = await fetchRegistry(source.port, tracedOptions(opts, source.mode));
     const verb = matchVerb(registry, rest);
     if (!verb) {
       throw Object.assign(clientErr(`unknown verb: ${rest.join(' ')}`), { traceCode: 'unknown_verb' });
@@ -353,7 +363,7 @@ async function handleServerVerb(rest, opts) {
       note('connect', sendTarget);
       const params = { tokens: rest };
       if (trace) params.trace = true;
-      const res = await send(port, '__gdli_run', params, undefined, timing.sendOptions(opts, sendTarget, rest));
+      const res = await send(port, '__gdli_run', params, undefined, tracedOptions(opts, sendTarget, rest));
       if (trace && ['project', 'builtin'].includes(res.trace?.origin)) trace.event.verbOrigin = res.trace.origin;
       const actualTarget = ['game', 'editor'].includes(res.trace?.target) ? res.trace.target : null;
       note(['parse', 'lookup'].includes(res.err?.stage) ? res.err.stage : 'execute', actualTarget);
@@ -442,7 +452,7 @@ async function main() {
       emitErr('client_error', r.line, opts);
       return 1;
     }
-    fmt.printLine(r.line, opts.json, { installed: true, dest: r.dest, overwrote: r.overwrote });
+    fmt.printLine(r.line, opts.json, { installed: true, dest: r.dest, evolution: r.evolution, overwrote: r.overwrote });
     return 0;
   }
 

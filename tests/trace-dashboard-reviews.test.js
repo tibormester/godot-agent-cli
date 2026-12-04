@@ -38,7 +38,8 @@ test('review lists page archive headers, and claim and revision citations retain
   ]}}];
   const {id} = review.record(root, {packetId: first.id, burstIds: [a], claim: '<Original claim>'}, saved);
   review.record(root, {findingId: id, kind: 'experiment', note: '<Follow-up>', packetId: second.id, burstIds: [b]});
-  review.record(root, {findingId: id, kind: 'guardrail', verdict: 'keep', note: 'Retried and confirmed.'});
+  review.record(root, {findingId: id, kind: 'decision', disposition:'accept', expectedRevision:1, note:'Check the change.'});
+  review.record(root, {findingId: id, kind: 'guardrail', verdict: 'keep', expectedRevision:2, note: 'Retried and confirmed.'});
   review.record(root, {packetId: first.id, burstIds: [a], claim: 'Other finding.'});
   // There is no live archive. Every citation in this test must open a frozen packet.
   const packet = page('/packet', {id: aliasFor(first.id), rows: 1, offset: 1});

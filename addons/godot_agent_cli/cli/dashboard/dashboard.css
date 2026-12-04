@@ -156,14 +156,22 @@ select { cursor: pointer; }
 .burst-detail .target-options input { width: 1px; min-height: 0; margin: 0; padding: 0; }
 .target-options label:has(:checked) { background: var(--tint); border-color: var(--accent); color: var(--ink); }
 .target-options label:has(:focus-visible) { outline: 2px solid var(--link); outline-offset: 2px; }
+.command-filter-search { padding: 0 .25rem .28rem; }
+.burst-detail .command-filter-search input { width: 100%; min-height: 1.8rem; padding: .15rem .4rem; }
 .command-filter-groups { max-height: min(46vh, 22rem); overflow: auto; scrollbar-gutter: stable; padding: .15rem .25rem; }
 .command-filter-group + .command-filter-group { margin-top: .2rem; }
 .command-filter-group summary { padding: .14rem .35rem; border: 1px solid var(--line); border-radius: .28rem; background: var(--raised); font-size: .85rem; }
+.command-filter-empty { margin: 0; padding: .2rem .35rem; color: var(--muted); font-size: .85rem; }
 .command-filter-tree { list-style: none; margin: 0; padding: .18rem 0 0 .65rem; }
 .command-filter-tree .command-filter-tree { margin-inline-start: .39rem; padding-block: 0; border-inline-start: 1px solid var(--line); }
-.burst-detail .command-filter-tree label { min-height: 1.4rem; padding: .06rem .22rem; cursor: pointer; }
+.command-filter-row { display: flex; align-items: center; }
+.burst-detail .command-filter-row label { flex: 1; min-width: 0; min-height: 1.4rem; padding: .06rem .22rem; cursor: pointer; }
 .command-filter-tree label:has(:checked) { color: var(--ink); }
-.burst-detail .command-filter-tree input { min-height: auto; width: auto; margin: 0; padding: 0; accent-color: var(--accent); }
+.burst-detail .command-filter-tree input { flex: none; min-height: auto; width: auto; margin: 0; padding: 0; accent-color: var(--accent); }
+.command-filter-toggle { display: grid; place-items: center; flex: 0 0 1.6rem; min-height: 1.6rem; padding: 0; color: var(--muted); background: transparent; border: 0; border-radius: .25rem; cursor: pointer; }
+.command-filter-toggle:hover { color: var(--ink); background: var(--raised); }
+.command-filter-toggle::after { content: ''; width: .38rem; height: .38rem; border: solid currentColor; border-width: 0 1px 1px 0; transform: translateX(-25%) rotate(-45deg); }
+.command-filter-toggle[aria-expanded=true]::after { transform: translateY(-25%) rotate(45deg); }
 .burst-detail :is(input, select, .button) { min-height: 2.15rem; padding-block: .25rem; }
 .burst-detail .meta, .burst-purpose { margin-block: .26rem .55rem; }
 .burst-tools, .burst-nav { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; }

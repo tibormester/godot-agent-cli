@@ -11,7 +11,7 @@ npm install --global godot-agent-cli
 gdli install .
 ```
 
-In Godot, open **Project → Project Settings → Plugins** and enable **Godot Agent CLI**. Open a saved scene, then return to the same terminal to inspect it.
+The installer copies two add-ons into the project. Open **Project → Project Settings → Plugins** and enable **Godot Agent CLI** to inspect a saved scene. **GDLI Evolution** has its own switch for autonomous project updates and starts disabled on a fresh install.
 
 ```sh
 gdli status
@@ -43,10 +43,16 @@ The click reports scene changes after one frame. Open `menu.webp` to see what th
 
 ## Guides
 
+The bundled [GDLI Evolution add-on](addons/gdli_evolution/README.md) can patch the installed project and verify its predictions against later development use.
+
 - [CLI manual](addons/godot_agent_cli/cli/README.md) — launch a scene, compare snapshots, and run GDScript. Use `gdli verbs` to see the commands available in your project.
 - [Arena walkthrough](addons/gdli_plugin_example/docs/ARENA.md) — play through a loot drop and inventory change in the example project.
 - [Agent skills](addons/godot_agent_cli/skills/) — give a coding agent a workflow for debugging, playtesting, or extending GDLI.
 - [Plugin authoring guide](addons/godot_agent_cli/cli/docs/PLUGINS.md) — add commands specific to your game.
 - [Review GDLI usage](addons/godot_agent_cli/cli/README.md#review-gdli-usage) — record calls locally, inspect bursts and review experiments with their original evidence.
+
+## Build the distribution
+
+With Git, npm and tar on your PATH, run `npm run package` from this checkout. It writes the `godot-agent-cli` npm tarball and Godot Asset Library ZIP under `addons/godot_agent_cli/dist/`. Both include Core and Evolution at matching revisions. The ZIP also includes the example arena. To inspect the npm release before publishing, run `npm run npm:dry-run`.
 
 [MIT license](LICENSE)

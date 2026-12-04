@@ -101,9 +101,9 @@ test('headless handoff survives interruption, references an outside experiment, 
   const followUp = { packetId: imported.packetId, burstIds: [imported.report.bursts[0].id] };
   review.record(root, { findingId: id, kind: 'experiment', note: 'Fresh instance succeeded.', ...followUp });
   assert.equal(invoke(root, 'show', followUp.burstIds[0], '--packet', followUp.packetId).bursts[0].events[0].id, sample.event.id);
-  review.record(root, { findingId: id, kind: 'decision', note: 'Keep existing validation.' });
+  review.record(root, { findingId: id, kind: 'decision', disposition: 'accept', expectedRevision: 1, note: 'Keep existing validation.' });
   assert.equal(invoke(root, 'next').skill, 'gdli-check-improvement');
-  review.record(root, { findingId: id, kind: 'guardrail', verdict: 'keep', note: 'Confirmed with a fresh instance.' });
+  review.record(root, { findingId: id, kind: 'guardrail', verdict: 'keep', expectedRevision: 2, note: 'Confirmed with a fresh instance.' });
   assert.equal(invoke(root, 'next').ready, false);
   invoke(root, 'correct', id, '--note', 'Original was editor-only; recheck target.');
   assert.equal(invoke(root, 'next').skill, 'gdli-reconcile-improvements');
@@ -190,22 +190,63 @@ test('guardrails require an explicit verdict and legacy verdictless histories re
   assert.throws(() => review.record(root, input), /verdict is required/);
   assert.throws(() => review.record(root, {...input, verdict: 'maybe'}), /verdict/);
   assert.throws(() => review.record(root, {...input, kind: 'decision', verdict: 'reject'}), /verdict/);
-  review.record(root, {...input, verdict: 'keep'});
+  const decision = {findingId:id, kind:'decision', note:'Check candidate'};
+  assert.throws(() => review.record(root, decision), /disposition/);
+  review.record(root, {...decision, disposition:'accept', expectedRevision:0});
+  assert.throws(() => review.record(root, {...input, verdict:'keep'}), /expectedRevision/);
+  review.record(root, {...input, verdict: 'keep', expectedRevision:1});
   assert.equal(review.nextJob(root, []).ready, false);
   const folder = path.join(root, '.gdli/traces/reviews/findings', id);
   const revision = n => path.join(folder, String(n).padStart(8, '0') + '.json');
-  const guardrail = JSON.parse(fs.readFileSync(revision(1)));
+  const guardrail = JSON.parse(fs.readFileSync(revision(2)));
   delete guardrail.verdict;
-  fs.writeFileSync(revision(1), JSON.stringify(guardrail));
+  delete guardrail.expectedRevision;
+  fs.writeFileSync(revision(2), JSON.stringify(guardrail));
   assert.equal(review.nextJob(root, []).skill, 'gdli-check-improvement');
-  review.record(root, {...input, verdict: 'simplify'});
+  review.record(root, {...input, verdict: 'simplify', expectedRevision:2});
   assert.equal(review.nextJob(root, []).skill, 'gdli-reconcile-improvements');
   fs.unlinkSync(revision(1));
-  fs.writeFileSync(revision(3), '{unreadable');
-  assert.equal(review.record(root, {...input, verdict: 'reject'}).revision, 4);
-  assert.equal(fs.readFileSync(revision(3), 'utf8'), '{unreadable');
+  fs.writeFileSync(revision(4), '{unreadable');
+  assert.throws(() => review.record(root, {...input, verdict: 'reject', expectedRevision:4}), /incomplete/);
+  assert.equal(review.record(root, {findingId:id, kind:'correction', note:'Repair requested'}).revision, 5);
+  assert.equal(fs.readFileSync(revision(4), 'utf8'), '{unreadable');
   assert.equal(review.finding(root, id).warnings.length, 2);
   assert.equal(review.nextJob(root, []).ready, false);
+});
+
+test('the checker acts on the assigned finding revision and only accepted decisions request a candidate check', t => {
+  const root = fixture(t);
+  const packet = review.prepare(root, [event('a')]);
+  review.finish(root, packet.id);
+  const {id} = review.record(root, {packetId:packet.id, burstIds:[packet.bursts[0].id], claim:'Retry reduction'});
+  const writeDecision = (disposition, expectedRevision) => review.record(root,
+    {findingId:id, kind:'decision', disposition, expectedRevision, note:'Reconciled the finding.'});
+  for (const disposition of ['reject','merge','defer']) {
+    const job = invoke(root, 'next');
+    assert.equal(job.skill, 'gdli-reconcile-improvements');
+    writeDecision(disposition, job.expectedRevision);
+    assert.equal(invoke(root, 'next').ready, false);
+    invoke(root, 'correct', id, '--note', 'Additional evidence arrived.');
+  }
+  const before = invoke(root, 'findings', id);
+  writeDecision('accept', before.revision);
+  const job = invoke(root, 'next');
+  assert.equal(job.skill, 'gdli-check-improvement');
+  assert.match(job.prompt, new RegExp('"expectedRevision": ' + job.expectedRevision));
+  invoke(root, 'correct', id, '--note', 'The experiment used the wrong target.');
+  const verdict = {findingId:id, kind:'guardrail', verdict:'keep', note:'Approved.'};
+  assert.throws(() => review.record(root, {...verdict, expectedRevision:job.expectedRevision}), /Finding changed/);
+  const current = invoke(root, 'findings', id);
+  assert.throws(() => review.record(root, {...verdict, expectedRevision:current.revision}), /no candidate/);
+  assert.equal(invoke(root, 'next').skill, 'gdli-reconcile-improvements');
+  // A pre-disposition decision still receives a checker; no guess is made from prose.
+  const legacy = writeDecision('accept', current.revision);
+  const file = path.join(root,'.gdli/traces/reviews/findings',id,String(legacy.revision).padStart(8,'0') + '.json');
+  const old = JSON.parse(fs.readFileSync(file,'utf8'));
+  delete old.disposition;
+  delete old.expectedRevision;
+  fs.writeFileSync(file, JSON.stringify(old));
+  assert.equal(invoke(root, 'next').skill, 'gdli-check-improvement');
 });
 
 test('an interrupted or edited completion receipt is recoverable without overwriting evidence', t => {

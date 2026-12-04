@@ -14,11 +14,17 @@ const packed = execSync('npm pack --json --pack-destination dist', { cwd: addon,
 const [pkg] = JSON.parse(packed);
 const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'gdli-package-'));
 try {
-  // Both archives ship the same working copy. AssetLib also supports an optional demo.
+  // Both archives ship the same files. The npm payload becomes a sibling add-on
+  // when installed. AssetLib expects that layout directly in its ZIP.
+  const payload = path.join(staging, 'npm-payload');
+  fs.mkdirSync(payload);
+  execFileSync('tar', ['-xzf', path.join(dist, pkg.filename), '-C', payload], {windowsHide:true});
   for (const { path: relative } of pkg.files) {
-    const target = path.join(staging, addonPath, relative);
+    const target = relative.startsWith('dist/gdli_evolution/')
+      ? path.join(staging, 'addons', relative.slice('dist/'.length))
+      : path.join(staging, addonPath, relative);
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(path.join(addon, relative), target);
+    fs.copyFileSync(path.join(payload, 'package', relative), target);
   }
   if (fs.existsSync(path.join(project, examplePath))) {
     const names = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', examplePath],
@@ -36,7 +42,7 @@ try {
   });
   git('init', '--quiet');
   git('add', '-f', 'addons');
-  git('update-index', '--chmod=+x', addonPath + '/cli/bin/gdli.js');
+  git('update-index', '--chmod=+x', addonPath + '/cli/bin/gdli.js', addonPath + '/cli/bin/gdli-evolve.js', 'addons/gdli_evolution/cli.js');
   const zip = path.join(dist, pkg.filename.replace(/\.tgz$/, '.zip'));
   git('archive', '--format=zip', '-o', zip, git('write-tree').trim());
   console.log(path.join(dist, pkg.filename) + '\n' + zip);

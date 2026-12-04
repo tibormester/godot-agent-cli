@@ -87,7 +87,7 @@ function findingDetail(root, q) {
     <div class="page-head"><div><h1>${esc(title)}</h1><p class="meta">${timeLabel(f.at)} UTC${f.by ? ' · ' + esc(f.by) : ''}</p></div></div>`;
   body += section('Original claim', `<p class="review-text">${esc(f.claim)}</p>${f.note ? `<p class="review-text">${esc(f.note)}</p>` : ''}${citations(f)}${savedExcerpts(f, f.packetId)}`);
   if (f.warnings?.length) body += `<p class="meta">${f.warnings.map(esc).join(' · ')}</p>`;
-  const revisions = f.revisions.map(r => `<article><h3>${esc(r.kind)}${r.verdict ? ' · ' + esc(r.verdict) : ''}</h3>
+  const revisions = f.revisions.map(r => `<article><h3>${esc([r.kind, r.verdict || r.disposition].filter(Boolean).join(' · '))}</h3>
     <p class="meta">${timeLabel(r.at)} UTC${r.by ? ' · ' + esc(r.by) : ''}</p><p class="review-text">${esc(r.note)}</p>
     ${citations(r)}${savedExcerpts(r, r.packetId || f.packetId)}</article>`).join('');
   body += section('Revision history', revisions || '<p class="empty">No revisions recorded.</p>');

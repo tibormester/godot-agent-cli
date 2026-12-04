@@ -11,16 +11,20 @@ const EVENT = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$/;
 const SOURCES = new Set(['development', 'test', 'experiment', 'review']);
 const INDEX = 'summary-v1.json';
 const fields = ['id', 'at', 'durationMs', 'harness', 'gdliSession', 'playtestBoundary', 'threadId',
-  'toolCallId', 'metadataRef', 'source', 'reviewActivity', 'verb', 'verbOrigin', 'cliVersion', 'target', 'outcome', 'stage', 'code', 'evalMode', 'intent'];
+  'toolCallId', 'metadataRef', 'source', 'reviewActivity', 'verb', 'verbOrigin', 'cliVersion', 'projectRevision', 'target', 'outcome', 'stage', 'code', 'evalMode', 'intent'];
 const metric = (metrics, key) => { if (metrics) metrics[key] = (metrics[key] || 0) + 1; };
 
 function note(root, operation, error, file) {
   if (error.code !== 'ENOENT') require('./trace-diagnostics').recordIssue(root, operation, error, file);
 }
 
-function entries(root, dir) {
+function entries(root, dir, metrics) {
   try { return fs.readdirSync(dir, {withFileTypes: true}); }
-  catch (error) { note(root, 'read-events', error, dir); return []; }
+  catch (error) {
+    if (error.code !== 'ENOENT') metric(metrics, 'readErrors');
+    note(root, 'read-events', error, dir);
+    return [];
+  }
 }
 
 function revision(file) {
@@ -51,7 +55,7 @@ function readRaw(root, dir, name, source, metrics) {
 function readCache(dir, source) {
   try {
     const saved = JSON.parse(fs.readFileSync(path.join(dir, '.index', INDEX), 'utf8'));
-    if (typeof saved.stamp === 'string' && Array.isArray(saved.entries) && saved.entries.every(e =>
+    if (saved.schema === 2 && typeof saved.stamp === 'string' && Array.isArray(saved.entries) && saved.entries.every(e =>
       typeof e?.name === 'string' && EVENT.test(e.name) && typeof e.rev === 'string' &&
       typeof e.command === 'boolean' && valid(e.row, e.name, source))) return saved;
   } catch { /* Missing or damaged caches can be rebuilt from the events. */ }
@@ -61,7 +65,7 @@ function writeCache(dir, stamp, items) {
   const dest = path.join(dir, '.index', INDEX);
   const tmp = dest + '.' + randomUUID() + '.tmp';
   try {
-    fs.writeFileSync(tmp, JSON.stringify({stamp, entries: items}), {mode: 0o600});
+    fs.writeFileSync(tmp, JSON.stringify({schema:2, stamp, entries: items}), {mode: 0o600});
     fs.renameSync(tmp, dest);
   } catch { /* Read-only or busy projects still have a complete report. */ }
   finally { try { fs.rmSync(tmp, {force: true}); } catch {} }
@@ -85,7 +89,7 @@ function readBucket(root, dir, source, names, metrics, reindex) {
   const items = [];
   let changed = !saved || stamp !== saved.stamp;
   let complete = true;
-  for (const name of names || entries(root, dir).filter(e => e.isFile() && EVENT.test(e.name)).map(e => e.name)) {
+  for (const name of names || entries(root, dir, metrics).filter(e => e.isFile() && EVENT.test(e.name)).map(e => e.name)) {
     try {
       const rev = revision(path.join(dir, name));
       if (!rev) continue;
@@ -99,6 +103,7 @@ function readBucket(root, dir, source, names, metrics, reindex) {
       items.push({name, rev, command: typeof row.command === 'string', row: summary});
     } catch (error) {
       complete = false;
+      metric(metrics, 'readErrors');
       note(root, 'read-event', error, path.join(dir, name));
     }
   }
@@ -111,18 +116,18 @@ function readBucket(root, dir, source, names, metrics, reindex) {
   return items;
 }
 
-function visitBuckets(root, cutoff, source, visit) {
+function visitBuckets(root, cutoff, source, visit, metrics) {
   const base = path.join(root, '.gdli', 'traces', 'events');
-  for (const day of entries(root, base)) {
+  for (const day of entries(root, base, metrics)) {
     if (!day.isDirectory() || !DAY.test(day.name) || day.name < cutoff) continue;
     const d = path.join(base, day.name);
-    const children = entries(root, d);
+    const children = entries(root, d, metrics);
     const legacy = children.filter(e => e.isFile() && EVENT.test(e.name)).map(e => e.name);
     if (legacy.length) visit(d, d, undefined, legacy);
     for (const s of children) {
       if (!s.isDirectory() || !SOURCES.has(s.name) || (source !== 'all' && s.name !== source)) continue;
       const parent = path.join(d, s.name);
-      for (const h of entries(root, parent)) {
+      for (const h of entries(root, parent, metrics)) {
         if (h.isDirectory() && HOUR.test(h.name)) visit(d, path.join(parent, h.name), s.name);
       }
     }
@@ -163,7 +168,7 @@ function readIndexedEvents(root, cutoff, {source = 'all', thread, metrics, reind
           if (!metadata.has(key)) {
             let value;
             try { value = loadMetadata(day, ref); }
-            catch (error) { note(root, 'read-harness-metadata', error, day); }
+            catch (error) { metric(metrics, 'readErrors'); note(root, 'read-harness-metadata', error, day); }
             metadata.set(key, value);
           }
           Object.defineProperty(row, 'agentMetadata', {value: metadata.get(key)});
@@ -177,7 +182,7 @@ function readIndexedEvents(root, cutoff, {source = 'all', thread, metrics, reind
       rows.push(row);
     }
   }
-  visitBuckets(root, cutoff, source, collect);
+  visitBuckets(root, cutoff, source, collect, metrics);
   if (metrics) metrics.metadataRows = rows.length;
   return rows.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
 }

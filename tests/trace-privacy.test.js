@@ -69,6 +69,20 @@ test('parameter opt-in checks actual ignore coverage and preserves known-secret 
   assert.doesNotMatch(localFiles(path.join(root, '.gdli')).join('\n'), /private-after-disable/);
 });
 
+test('a project can opt in fresh checkouts and local parameter preferences take precedence', t => {
+  const {root, manage} = project(t);
+  const dir = path.join(root, 'addons', 'godot_agent_cli');
+  fs.mkdirSync(dir, {recursive:true});
+  const config = path.join(dir, 'config.json');
+  fs.writeFileSync(config, '{"captureParameters":true}');
+  assert.equal(manage('status').captureParameters, true);
+  assert.equal(manage('parameters','off').captureParameters, false);
+  assert.equal(manage('status').captureParameters, false);
+  assert.equal(manage('parameters','on').captureParameters, true);
+  fs.writeFileSync(config, '{}');
+  assert.equal(manage('status').captureParameters, true);
+});
+
 test('malformed parameter preference fails closed and preserves a user-owned directory', t => {
   const { root, run, manage } = project(t);
   const file = path.join(root, '.gdli', 'traces', 'capture-parameters');

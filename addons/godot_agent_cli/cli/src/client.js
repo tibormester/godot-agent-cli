@@ -69,7 +69,7 @@ function send(port, cmd, params = {}, host = HOST, opts = {}) {
     try {
       sock.connect(port, host, () => {
         const expect = opts.expect ?? (cmd === '__gdli_ready' || cmd === '__gdli_shutdown' ? undefined : verified.get(port));
-        sock.write(JSON.stringify({ id, cmd, params, expect }) + '\n');
+        sock.write(JSON.stringify({ id, cmd, params, expect, ...(opts.onTrace && {trace:true}) }) + '\n');
       });
     } catch (e) {
       fail(e);
@@ -98,6 +98,7 @@ function send(port, cmd, params = {}, host = HOST, opts = {}) {
           settle_allowance_ms: settleAllowanceMs,
         };
       }
+      if (opts.onTrace) opts.onTrace(msg?.trace);
       resolve(msg);
     });
     sock.once('close', () => {

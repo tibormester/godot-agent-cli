@@ -105,7 +105,7 @@ editor for editor-only verbs). Bare eval defaults to a transient, no-window run.
   gdli kill [--both|--all|--editor|--game|--in-editor]       default: both processes
 
 Set up the addon in your Godot project:
-  gdli install [dir]                                         copy bundled addon (default: cwd)
+  gdli install [dir]                                         install the core and Evolution add-ons (default: cwd)
 
 Other:
   gdli check                                                 compile-check every .gd -> 'ok' or errors

@@ -245,6 +245,8 @@ func _handle(c: Dictionary, line: String) -> void:
 		return
 	var cmd := str(parsed.get("cmd", ""))
 	var params: Dictionary = parsed.get("params", {})
+	if parsed.get("trace", false) == true:
+		c = {"peer": c["peer"], "trace": {"target": _mode()}}
 	await _dispatch(c, id, cmd, params)
 
 func _dispatch(c: Dictionary, id: String, cmd: String, params: Dictionary) -> void:
@@ -327,6 +329,9 @@ func _reply_err(c: Dictionary, id: String, code: String, message: String, stage 
 func _send(c: Dictionary, response: Dictionary) -> void:
 	if c.has("trace"):
 		response["trace"] = c["trace"]
+		if has_meta(&"gdli_project_revision"):
+			response["trace"]["projectRevision"] = get_meta(&"gdli_project_revision")
+			response["trace"]["project"] = ProjectSettings.globalize_path("res://").simplify_path()
 	var peer: StreamPeerTCP = c["peer"]
 	if peer != null and peer.get_status() == StreamPeerTCP.STATUS_CONNECTED:
 		peer.put_data((JSON.stringify(response) + "\n").to_utf8_buffer())
