@@ -16,9 +16,15 @@ test('documentation serves packaged guides and built-in command examples before 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gdli-console-docs-'));
   const docs = createDashboardDocs(root);
   t.after(async () => { await docs.close(); fs.rmSync(root, {recursive:true, force:true}); });
-  assert.deepEqual(docs.documents.map(doc => doc.id), ['quickstart', 'cli', 'plugins', 'tracing', 'skills']);
+  assert.deepEqual(docs.documents.map(doc => doc.id), ['quickstart', 'cli', 'plugins', 'tracing', 'evolution', 'evolution-reference', 'skills']);
   assert.match(docs.document('quickstart').html, /href="\/docs\?doc=cli#run-parallel-sessions"/);
   assert.match(docs.document('quickstart').html, /href="\/docs\?doc=skills"/);
+  assert.match(docs.document('quickstart').html, /href="\/docs\?doc=evolution"/);
+  assert.match(docs.document('evolution').html, /href="\/docs\?doc=evolution-reference"/);
+  assert.match(docs.document('evolution').html, /href="\/docs\?doc=tracing"/);
+  assert.match(docs.document('evolution-reference').html, /href="\/docs\?doc=evolution"/);
+  assert.match(docs.document('tracing').html, /href="\/docs\?doc=evolution"/);
+  assert.match(docs.document('cli').html, /href="\/docs\?doc=evolution"/);
   assert.match(docs.document('plugins').html, /<th>Field<\/th>/);
   assert.match(docs.document('skills').html, /href="\/docs\?doc=gdli-develop-debug"/);
   assert.equal(docs.document('../unpackaged.md'), null);
@@ -29,6 +35,25 @@ test('documentation serves packaged guides and built-in command examples before 
   assert.match(groups.flatMap(group => group.commands).find(command => command.name === 'traces correct').help, /\[--note <note>\]/);
   assert.equal(commandCategory('click'), 'input');
   assert.equal(commandCategory('scene tree', 'project'), 'project');
+});
+
+test('Evolution guides resolve from the npm payload before installing into a project', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gdli-npm-guides-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const source = path.join(root, 'cli/src');
+  const evolution = path.join(root, 'dist/gdli_evolution');
+  fs.mkdirSync(source, {recursive:true});
+  fs.mkdirSync(evolution, {recursive:true});
+  for (const file of ['trace-dashboard-guides.js', 'install.js']) {
+    fs.copyFileSync(path.join(addon, 'cli/src', file), path.join(source, file));
+  }
+  for (const file of ['README.md', 'REFERENCE.md', 'plugin.cfg']) {
+    fs.copyFileSync(path.join(addon, '../gdli_evolution', file), path.join(evolution, file));
+  }
+  const guides = require(path.join(source, 'trace-dashboard-guides')).packagedGuides();
+  assert.match(guides.document('evolution').html, /href="\/docs\?doc=evolution-reference"/);
+  assert.match(guides.document('evolution').html, /href="\/docs\?doc=tracing"/);
+  assert.match(guides.document('evolution-reference').html, /href="\/docs\?doc=evolution"/);
 });
 
 test('the reference uses the same registry offline and in a running GDLI session', {skip, timeout:90000}, async t => {

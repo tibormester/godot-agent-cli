@@ -41,9 +41,13 @@ The click reports scene changes after one frame. Open `menu.webp` to see what th
 
 [Watch the arena demo (WebM)](addons/gdli_plugin_example/docs/assets/demo-autoplay.webm)
 
-## Guides
+## Observe and improve development
 
-The bundled [GDLI Evolution add-on](addons/gdli_evolution/README.md) can patch the installed project and verify its predictions against later development use.
+GDLI records command metadata locally by default. Run `gdli traces dashboard` from your project folder and open the printed URL to see calls, failures and review findings in your browser. The local server runs until you press Ctrl+C. Argument values are opt-in.
+
+The bundled, opt-in [GDLI Evolution add-on](addons/gdli_evolution/README.md) uses that evidence to prompt agents to remove blockers by autonomously updating the project. It checks each change against later development use and retries when its prediction fails. Enable it separately in Godot's Plugins settings. Its guide includes a quick start and a walkthrough of the dashboard and improvement cycle.
+
+## Guides
 
 - [CLI manual](addons/godot_agent_cli/cli/README.md) — launch a scene, compare snapshots, and run GDScript. Use `gdli verbs` to see the commands available in your project.
 - [Arena walkthrough](addons/gdli_plugin_example/docs/ARENA.md) — play through a loot drop and inventory change in the example project.

@@ -1,12 +1,16 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const {SOURCE_EVOLUTION, PACKED_EVOLUTION} = require('./install');
 
 const addon = path.join(__dirname, '../..');
+const evolution = fs.existsSync(path.join(SOURCE_EVOLUTION, 'plugin.cfg')) ? SOURCE_EVOLUTION : PACKED_EVOLUTION;
 const guideList = [
   {id:'quickstart', title:'Add-on quickstart', file:'README.md'},
   {id:'cli', title:'CLI guide', file:'cli/README.md'},
   {id:'plugins', title:'Plugin authoring', file:'cli/docs/PLUGINS.md'},
   {id:'tracing', title:'Tracing and evidence', file:'cli/docs/TRACING.md'},
+  {id:'evolution', title:'Evolution', file:'../gdli_evolution/README.md', source:path.join(evolution, 'README.md')},
+  {id:'evolution-reference', title:'Evolution reference', file:'../gdli_evolution/REFERENCE.md', source:path.join(evolution, 'REFERENCE.md')},
   {id:'skills', title:'Agent skills', file:'skills/'},
 ];
 
@@ -117,7 +121,8 @@ function packagedGuides() {
   const skills = packagedSkills();
   const all = guideList.concat(skills);
   const byId = new Map(all.map(guide => [guide.id, guide]));
-  const byFile = new Map(all.map(guide => [guide.file, guide]));
+  // Links follow the installed add-on layout even when npm uses a different package folder.
+  const byFile = new Map(all.map(guide => [path.posix.resolve('/addons/godot_agent_cli', guide.file), guide]));
   const documents = guideList.map(({id, title}) => ({id, title}));
   function urlFor(guide, hash) { return '/docs?doc=' + encodeURIComponent(guide.id) + (hash ? '#' + encodeURIComponent(hash) : ''); }
   function document(id) {
@@ -125,14 +130,14 @@ function packagedGuides() {
     if (!guide) return null;
     const {title, file} = guide;
     const source = id === 'skills' ? ['# Agent skills', '', ...skills.filter(skill => !skill.reference).map(skill => '- [' + skill.title + '](' + skill.file.slice('skills/'.length) + ')')].join('\n')
-      : fs.readFileSync(path.join(addon, file), 'utf8');
+      : fs.readFileSync(guide.source || path.join(addon, file), 'utf8');
     const rendered = markdownHtml(source, link => {
       if (/^https?:\/\//i.test(link)) return link;
       if (/^(?:[a-z\w+.-]+:|\/|\\)/i.test(link)) return '';
       const [relative, hash] = link.split('#', 2);
       if (!relative) return hash ? '#' + encodeURIComponent(hash) : '';
       const dir = file.endsWith('/') ? file : path.posix.dirname(file);
-      const target = byFile.get(path.posix.join(dir, relative));
+      const target = byFile.get(path.posix.resolve('/addons/godot_agent_cli', dir, relative));
       return target ? urlFor(target, hash) : '';
     });
     return {id, title, ...rendered};

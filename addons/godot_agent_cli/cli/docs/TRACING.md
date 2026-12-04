@@ -28,6 +28,14 @@ gdli traces view
 
 `view` prints the path of a standalone HTML report. Rows show the verb, target, execution time and outcome. With parameter capture enabled, rows also show the recorded arguments. Use `traces report --source all` if the development report is empty after a test run.
 
+## Automatic improvements with Evolution
+
+The dashboard ships with core GDLI and starts when you run `gdli traces dashboard`. Enable the bundled **GDLI Evolution** editor add-on to let agents investigate recurring blockers, propose and check project changes, and test their predictions against future commands. Automatic checks become eligible after one hour of development inactivity while the editor is open.
+
+Use **Reviews** for the original findings and cited calls. Use `node addons/gdli_evolution/cli.js status` for Evolution's prediction progress and alerts, or `node addons/gdli_evolution/cli.js history F-ID` for a finding's attempts. Replace `F-ID` with a real finding ID. Follow the [Evolution quick start](../../../gdli_evolution/README.md) for a walkthrough, or the [technical reference](../../../gdli_evolution/REFERENCE.md) for scheduling, storage and prediction contracts.
+
+## Read and filter trace evidence
+
 Live development reports and weekly trends omit calls marked with `GDLI_TRACE_REVIEW=1`. Use `--include-review` to inspect them alongside development calls. Explicit `--source all` includes every source. Frozen packet reports always use their saved membership.
 
 With the bundled GDLI Evolution add-on enabled, a clean Git project can attach a full commit ID as `projectRevision`. The game and editor each snapshot the clean project when their GDLI server first starts. A traced engine request needs the same checkout revision at invocation and in the responding process. Dirty projects, mixed revisions, older servers and unavailable Git leave the field absent. Commands executed wholly in the CLI can use a clean project-local CLI revision. The live index and frozen packets retain the recorded revision.
