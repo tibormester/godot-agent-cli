@@ -50,6 +50,12 @@ Use a finding ID from that output to inspect its current state and full attempt 
 
 The dashboard's **Overview** also shows the current stage and next eligible check. Open **Evolution → Current progress** for active work, queued findings, retry reasons and evaluator usage. Packet and finding pages show their related review, proposal and monitoring status. These regions refresh every five seconds while the page is visible. Reading progress does not start jobs or change finding history.
 
+Deferred, rejected and merged findings link to their recorded decision. Finding details show the evaluator’s note, decision time and frozen experiment evidence, plus Evolution’s decision history across reopened cycles. These are the recorded explanations, not a new assessment of the finding. Deferral stops automatic proposal work until the finding is explicitly reopened; it does not imply that the issue is unimportant or approve a patch left in an experiment.
+
+On **Evolution → Evaluator allowances**, adjust daily invocations, daily runtime, runtime per invocation and consecutive operational failures. Each accepts **Unlimited**. Save applies to future evaluator launches and preserves recorded usage, acceptance criteria and delivery approval. Daily allowances reset at midnight UTC. Unlimited runtime still permits cancellation with `gdli-evolve stop`.
+
+The default Codex sandbox can block Godot’s loopback connections or user-data files. For a trusted project whose validation needs host access, set `"execution":{"sandbox":"danger-full-access"}` in `.gdli/evolution/config.json`. This explicitly runs non-judge Codex stages with approvals and sandbox bypassed. The default remains restricted, and evidence-only judging remains read-only. Access settings and evaluator allowances are independent of delivery approval.
+
 ```sh
 node addons/gdli_evolution/cli.js status F-ID
 node addons/gdli_evolution/cli.js history F-ID

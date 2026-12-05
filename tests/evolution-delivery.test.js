@@ -45,6 +45,21 @@ test('default automatic delivery covers harness commands and routes mixed game c
   assert.equal(mixed.files.find(file=>file.path.endsWith('gdli_module.gd')).automatic,true);
 });
 
+test('candidate staging tolerates ignored Godot output and excludes runtime files while preserving literal paths and deletions', t => {
+  const f=fixture(t), work=repo.checkout(f.root,'generated-output',f.base);
+  const write=(file,text)=>{fs.mkdirSync(path.dirname(path.join(work.cwd,file)),{recursive:true});fs.writeFileSync(path.join(work.cwd,file),text);};
+  write('.gitignore','.godot/\n'); // Trace output need not be ignored to be excluded.
+  write('.godot/imported/cache','generated');
+  write('.gdli/traces/events/private.json','runtime');
+  write('tests/literal[1]\ncase.cjs','// regression\n');
+  fs.rmSync(path.join(work.cwd,'addons/combat/gdli_module.gd'));
+  const candidate=repo.pinCandidate(f.root,work,f.base,'generated-output');
+  const changes=repo.candidateDiff(f.root,f.base,candidate);
+  assert.deepEqual(changes.map(file=>file.path).sort(),['.gitignore','addons/combat/gdli_module.gd','tests/literal[1]\ncase.cjs']);
+  assert.equal(changes.find(file=>file.path==='addons/combat/gdli_module.gd').status,'D');
+  repo.release(f.root,work);
+});
+
 test('configured automatic scope cannot authorize controller, evidence, dependencies or agent policy edits', t => {
   const f = fixture(t);
   const protectedPaths = ['addons/gdli_evolution/worker.js','addons/gdli_evolution/policy.js',
@@ -75,26 +90,40 @@ test('checker rejects untracked and ignored source inputs while allowing Godot a
   const candidate = f.commit();
   assert.equal(repo.checkerChanges(f.root,candidate),false);
   f.write('.godot/cache/generated.bin','cache');
+  f.write('.godot/mono/temp/bin/Debug/Game.dll','compiled assembly');
+  f.write('.godot/mono/temp/obj/Debug/ref/Game.dll','reference assembly');
+  f.write('.godot/mono/temp/obj/Debug/Game.AssemblyInfo.cs','// generated');
+  f.write('backend/Combat/Combat.csproj','<Project />');
+  const builtCandidate=f.commit();
+  f.write('backend/Combat/bin/Debug/net8.0/Combat.dll','compiled assembly');
+  f.write('backend/Combat/obj/Debug/net8.0/Combat.AssemblyInfo.cs','// generated');
+  f.write('backend/Combat/obj/Debug/net8.0/Combat.AssemblyInfo.cs.uid','uid');
   f.write('.gdli/traces/output.json','{}');
   for (const file of ['timing.json','editor.timing.json','game.owner.json','editor.port','game-11111111-1111-1111-1111-111111111111.port',
     'session.pending','launch-game.log','sessions/playtest/editor.owner.json','sessions/playtest/editor.locks/123-11111111-1111-1111-1111-111111111111.lock']) {
     f.write('.gdli/'+file,'generated');
   }
-  assert.equal(repo.checkerChanges(f.root,candidate),false);
+  assert.equal(repo.checkerChanges(f.root,builtCandidate),false);
+  assert.equal(repo.checkerBuildOutputs(f.root).length,6);
+  for (const file of ['.godot/cache/helper.dll','.godot/mono/temp/bin/Debug/helper.js','.godot/helper.cs']) {
+    f.write(file,'unexpected executable');
+    assert.equal(repo.checkerChanges(f.root,builtCandidate),true);
+    fs.unlinkSync(path.join(f.root,file));
+  }
   f.write('helper.js','module.exports=true;');
-  assert.equal(repo.checkerChanges(f.root,candidate),true);
+  assert.equal(repo.checkerChanges(f.root,builtCandidate),true);
   fs.unlinkSync(path.join(f.root,'helper.js'));
   f.write('ignored-helper.js','module.exports=true;');
-  assert.equal(repo.checkerChanges(f.root,candidate),true);
+  assert.equal(repo.checkerChanges(f.root,builtCandidate),true);
   fs.unlinkSync(path.join(f.root,'ignored-helper.js'));
   f.write('.gdli/traces/hidden-helper.js','module.exports=true;');
-  assert.equal(repo.checkerChanges(f.root,candidate),true);
+  assert.equal(repo.checkerChanges(f.root,builtCandidate),true);
   fs.unlinkSync(path.join(f.root,'.gdli/traces/hidden-helper.js'));
   f.write('.gdli/helper.gd','extends Node\n');
-  assert.equal(repo.checkerChanges(f.root,candidate),true);
+  assert.equal(repo.checkerChanges(f.root,builtCandidate),true);
   fs.unlinkSync(path.join(f.root,'.gdli/helper.gd'));
   f.write('addons/combat/gdli_module.gd','# checker repair\n');
-  assert.equal(repo.checkerChanges(f.root,candidate),true);
+  assert.equal(repo.checkerChanges(f.root,builtCandidate),true);
 });
 
 test('full candidate diff rejects changes outside a nested installed project', t => {
@@ -106,7 +135,7 @@ test('full candidate diff rejects changes outside a nested installed project', t
   assert.throws(()=>repo.candidateDiff(path.join(f.root,'nested'),base,candidate),/outside the installed project/);
 });
 
-function evolutionFixture(t, {subject = 'addons/combat/gdli_module.gd', checkerHelper = false, plan = false} = {}) {
+function evolutionFixture(t, {subject = 'addons/combat/gdli_module.gd', checkerHelper = false, checkerBuild = false, plan = false} = {}) {
   const f = fixture(t);
   const review = require('../addons/godot_agent_cli/cli/src/trace-review');
   const lifecycle = require('../addons/gdli_evolution/lifecycle');
@@ -132,6 +161,7 @@ function evolutionFixture(t, {subject = 'addons/combat/gdli_module.gd', checkerH
       response={disposition:'accept',note:'Clarified behavior',prediction:{verb:'inspect',metric:'errorRate',minSamples:1,maxRate:0}};
     } else if(job.stage==='check') {
       ${checkerHelper ? "fs.writeFileSync('helper.js','module.exports=true;');" : ''}
+      ${checkerBuild ? "fs.mkdirSync('.godot/mono/temp/bin/Debug',{recursive:true});fs.writeFileSync('.godot/mono/temp/bin/Debug/Game.dll','compiled assembly');" : ''}
       response={verdict:'keep',note:'Compared the frozen candidate'};
     } else throw Error('Unexpected stage '+job.stage);
     console.log(JSON.stringify(response));
@@ -165,6 +195,22 @@ test('missing grounded checker proof routes an in-scope candidate to exact manua
   assert.equal(f.git('rev-parse','HEAD'),attempt.candidateRevision);
 });
 
+test('an operational Git staging failure retains the completed evaluator response for retry', async t => {
+  const f=evolutionFixture(t);
+  t.mock.method(repo,'pinCandidate',()=>{throw new Error('Transient index lock');});
+  await assert.rejects(f.worker.tick(f.root),/Transient index lock/);
+  const state=f.lifecycle.get(f.root,f.id);
+  const dir=path.join(f.root,'.gdli/evolution/jobs',f.id+'-'+state.revision);
+  assert.ok(fs.existsSync(dir+'-propose/response.json'));
+  const budgets=require('../addons/gdli_evolution/budgets');
+  assert.equal(budgets.usage(f.root).jobs,1);
+  t.mock.restoreAll();
+  const retryFile=path.join(dir,'retry.json'), retry=JSON.parse(fs.readFileSync(retryFile,'utf8'));
+  fs.writeFileSync(retryFile,JSON.stringify({...retry,after:0}));
+  assert.equal((await f.worker.tick(f.root)).job,'propose');
+  assert.equal(budgets.usage(f.root).jobs,1,'Retry must reuse the completed evaluator result');
+});
+
 test('checker repairs cannot approve untracked test inputs', async t => {
   const f = evolutionFixture(t,{checkerHelper:true});
   await f.worker.tick(f.root);
@@ -172,6 +218,18 @@ test('checker repairs cannot approve untracked test inputs', async t => {
   assert.equal(checked.state.status,'open');
   assert.equal(checked.state.attempts.at(-1).verdict,'simplify');
   assert.match(checked.state.attempts.at(-1).reviewNote,/differ from the submitted candidate/);
+  assert.equal(f.git('rev-parse','HEAD'),f.base);
+});
+
+test('normal .NET build outputs preserve the checker verdict and require human delivery review', async t => {
+  const f=evolutionFixture(t,{checkerBuild:true});
+  await f.worker.tick(f.root);
+  const checked=await f.worker.tick(f.root);
+  assert.equal(checked.state.status,'awaiting-approval');
+  const attempt=checked.state.attempts.at(-1);
+  assert.equal(attempt.verdict,'keep');
+  assert.equal(attempt.delivery.mode,'approval');
+  assert.ok(attempt.delivery.reasons.some(reason=>reason.includes('.NET build outputs')));
   assert.equal(f.git('rev-parse','HEAD'),f.base);
 });
 

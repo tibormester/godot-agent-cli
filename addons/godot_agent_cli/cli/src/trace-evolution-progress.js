@@ -63,8 +63,13 @@ function readProgress(root, findings = []) {
     const file = path.join(installed, 'budgets.js');
     if (fs.existsSync(file)) {
       const budgets = require(file);
-      result.budget = {limits:budgets.limits(root), usage:budgets.usage(root)};
+      result.budget = {limits:budgets.limits(root), usage:budgets.usage(root),
+        revision:typeof budgets.configuration === 'function' ? budgets.configuration(root).revision : undefined};
     }
+  });
+  safely('Execution access', () => {
+    const file = path.join(installed,'execution.js');
+    if (fs.existsSync(file)) result.execution = require(file).settings(root).sandbox || 'stage-defaults';
   });
   safely('Executions', () => {
     for (const entry of names(path.join(dir, 'running'))) {
@@ -107,7 +112,8 @@ function readProgress(root, findings = []) {
     }
     result.findings.push({id:state.id, packetId:state.packetId, claim:state.claim, status:state.status,
       label:active?.label || (retry ? retry.blocked ? 'Needs attention' : 'Waiting to retry' : label), active, retry,
-      attempts:state.attempts?.length || 0, progress:state.progress});
+      attempts:state.attempts?.length || 0, progress:state.progress,
+      decision:state.decision, mergeInto:state.mergeInto, decisionHistory:state.decisionHistory || []});
   }
   result.active.sort((a,b) => a.at.localeCompare(b.at));
   return result;

@@ -2,8 +2,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
 
-function run(cwd, args) {
-  return spawnSync('git', args, {cwd, encoding:'utf8', windowsHide:true, maxBuffer:16 * 1024 * 1024});
+function run(cwd, args, options = {}) {
+  return spawnSync('git', args, {cwd, encoding:'utf8', windowsHide:true, maxBuffer:16 * 1024 * 1024, ...options});
 }
 function git(cwd, ...args) {
   const result = run(cwd, args);
@@ -36,12 +36,32 @@ function candidateDiff(root, base, candidate) {
   return changes;
 }
 
+function dotnetOutput(cwd, file) {
+  if (/^\.godot\/mono\/temp\/(?:bin|obj)\/.+\.dll$/i.test(file)) return true;
+  const generatedSource = /(?:AssemblyAttributes|AssemblyInfo|GlobalUsings\.g)\.cs(?:\.uid)?$/;
+  if (file.startsWith('.godot/mono/temp/obj/') && generatedSource.test(file)) return true;
+  const match = /^(?:(.*)\/)?(bin|obj)\/(.+)$/.exec(file);
+  if (!match) return false;
+  const project = path.join(cwd,match[1] || '.');
+  if (!fs.readdirSync(project,{withFileTypes:true}).some(entry => entry.isFile() && entry.name.endsWith('.csproj'))) return false;
+  return /\.(?:dll|pdb|json|cache|props|targets|editorconfig|txt|Up2Date)$/i.test(match[3]) ||
+    (match[2] === 'obj' && generatedSource.test(match[3]));
+}
+
+function checkerBuildOutputs(cwd) {
+  return git(cwd,'ls-files','--others','-z','--','.').split('\0').filter(file => file && dotnetOutput(cwd,file));
+}
+
 function checkerChanges(cwd, candidate) {
   if (head(cwd) !== candidate || git(cwd, 'diff', '--name-only', candidate, '--', '.')) return true;
   // Include ignored files: a helper hidden by .gitignore can affect tests too.
   const untracked = git(cwd, 'ls-files', '--others', '-z', '--', '.').split('\0').filter(Boolean);
-  const source = /\.(?:gd|gdshader|js|cjs|mjs|ts|tsx|py|ps1|sh|bat|cmd|exe|dll|so|dylib|wasm)$/i;
+  const source = /\.(?:gd|gdshader|js|cjs|mjs|ts|tsx|cs|fs|vb|py|ps1|sh|bat|cmd|exe|dll|so|dylib|wasm)$/i;
   function generated(file) {
+    // Godot .NET validation builds its project and referenced assemblies here.
+    // Keep the exception narrow: executable helpers elsewhere still invalidate
+    // the check, including scripts placed inside generated directories.
+    if (dotnetOutput(cwd,file)) return true;
     if (source.test(file)) return false;
     if (/^\.godot\//.test(file) || /^\.gdli\/(?:traces\/|\.gdignore$)/.test(file)) return true;
     if (!file.startsWith('.gdli/')) return false;
@@ -68,7 +88,16 @@ function checkout(root, name, revision) {
 }
 
 function pinCandidate(root, work, base, name) {
-  git(work.cwd, 'add', '--all', '--', '.', ':(exclude).gdli', ':(exclude).godot');
+  // Negative pathspecs passed directly to `git add` can report ignored Godot
+  // directories as errors. Enumerate eligible files first, then stage literal
+  // NUL-delimited names, including tracked deletions, without runtime output.
+  const files = [...new Set(git(work.cwd,'ls-files','--cached','--others','--exclude-standard','-z',
+    '--','.',':(exclude).gdli',':(exclude).godot').split('\0').filter(Boolean))];
+  if (files.length) {
+    const result = run(work.cwd,['--literal-pathspecs','add','--all','--pathspec-from-file=-','--pathspec-file-nul'],
+      {input:files.join('\0') + '\0'});
+    if (result.status !== 0) throw new Error(result.error?.message || result.stderr.trim() || 'Could not stage the candidate');
+  }
   const staged = run(work.cwd, ['diff', '--cached', '--quiet']).status;
   if (staged !== 0 && staged !== 1) throw new Error('Could not inspect the candidate index.');
   if (staged === 1) {
@@ -90,4 +119,4 @@ function release(root, work) {
   git(root, 'worktree', 'remove', '--force', target);
 }
 
-module.exports = {git, head, branch, isAncestor, projectChanges, candidateDiff, checkerChanges, checkout, pinCandidate, release};
+module.exports = {git, head, branch, isAncestor, projectChanges, candidateDiff, checkerChanges, checkerBuildOutputs, checkout, pinCandidate, release};

@@ -29,6 +29,7 @@ function settings(root) {
   }
   policy.readPolicy(root, config);
   budgets.limits(root, config.limits);
+  require('./execution').settings(root,config.execution);
   return config;
 }
 
@@ -42,7 +43,7 @@ const jobFolder = (root, key) => path.join(folder(root), 'jobs', key);
 async function runStage(root, job, key, config, context) {
   const request = {...job, projectRoot:root,
     gdli:path.join(root, 'addons', 'godot_agent_cli', 'cli', 'bin', 'gdli.js')};
-  const response = await evaluate(request, config.runner, jobFolder(root, key), {root, generation:context.generation, limits:config.limits});
+  const response = await evaluate(request, config.runner, jobFolder(root, key), {root, generation:context.generation, limits:config.limits, execution:config.execution});
   controls.assertActive(root, context.generation);
   return response;
 }
@@ -73,7 +74,7 @@ async function dispatch(root, key, findingId, run, config) {
     if (error.code === 'EVOLUTION_BUDGET') return {job:'waiting', findingId, reason:error.message, retryAt:error.retryAt};
     const failures = (retry?.failures || 0) + 1;
     const maxFailures = budgets.limits(root, config?.limits).maxOperationalFailures;
-    if (failures >= maxFailures) {
+    if (maxFailures !== null && failures >= maxFailures) {
       writeJSON(file, {failures, exhausted:true, reason:error.message});
       return {job:'blocked', jobId:key, findingId, reason:'Operational failure limit reached: ' + error.message};
     }
@@ -150,19 +151,26 @@ async function candidateStage(root, state, config, context) {
   const health = propose ? undefined : checkHealth(work.cwd, attempt.baseRevision);
   const output = await runStage(root, {stage, findingId:state.id, finding, attempt, attempts:prior, acceptance:contract,
     ...(baselineWork && {baselineCwd:baselineWork.cwd}),
-    corrections:lifecycle.history(root, state.id).filter(entry => entry.kind === 'correction'),
+    corrections:lifecycle.history(root, state.id).filter(entry => ['correction','reopen'].includes(entry.kind)),
     health,
     packet:evidencePacket(root, finding.packetId, finding.burstIds), cwd:work.cwd,
     baseRevision:propose ? original.base : attempt.baseRevision,
     candidateRevision:propose ? undefined : attempt.candidateRevision}, key, config, context);
   const citation = preserve(root,baselineWork ? [baselineWork.cwd,work.cwd] : work.cwd,key);
   const experiment = citation ? {experiment:citation} : {};
+  // Git failures are operational; keep the evaluator response for a retry.
+  // Output validation inside applyResponse still discards invalid responses.
+  const candidateRevision = propose && output.disposition === 'accept' ? repo.pinCandidate(root,work,original.base,key) : undefined;
   const next = applyResponse(root, key, () => {
     if (!propose) {
       const blocked = ['blocked','unavailable'].includes(health.status);
       const dirty = repo.checkerChanges(work.cwd, attempt.candidateRevision) || repo.checkerChanges(baselineWork.cwd,attempt.baseRevision);
       const constrained = (blocked || dirty) && output.verdict === 'keep';
       const delivery = policy.classify(root, attempt.baseRevision, attempt.candidateRevision, contract?.hash);
+      if ([work.cwd,baselineWork.cwd].some(cwd => repo.checkerBuildOutputs(cwd).length)) {
+        delivery.mode = 'approval';
+        delivery.reasons.push('The comparison generated .NET build outputs; review the source and live validation before delivery');
+      }
       const verification = {baseRevision:attempt.baseRevision, candidateRevision:attempt.candidateRevision,
         events:citation ? review.packetById(root,citation.packetId).events : []};
       let evaluation;
@@ -185,7 +193,6 @@ async function candidateStage(root, state, config, context) {
     }
     if (output.disposition !== 'accept') return lifecycle.apply(root, state.id, state.revision,
       {kind:'decision', disposition:output.disposition, mergeInto:output.mergeInto, ...experiment, note:output.note});
-    const candidateRevision = repo.pinCandidate(root, work, original.base, key);
     const delivery = policy.classify(root, original.base, candidateRevision, contract?.hash);
     if (contract?.kind !== 'trusted-replay') {
       delivery.mode = 'approval';
@@ -236,7 +243,7 @@ async function land(root, state, context) {
 
 async function judgeWindow(root, state, config, key, context) {
   const job = {stage:'judge', findingId:state.id, ...state.pendingJudgment};
-  const response = await evaluate(job,config.runner,jobFolder(root,key),{root,generation:context.generation,limits:config.limits});
+  const response = await evaluate(job,config.runner,jobFolder(root,key),{root,generation:context.generation,limits:config.limits,execution:config.execution});
   controls.assertActive(root,context.generation);
   const next = applyResponse(root, key, () => lifecycle.apply(root, state.id, state.revision, {
     kind:'judge', outcome:response.outcome, rationale:response.rationale, eventIds:response.eventIds,

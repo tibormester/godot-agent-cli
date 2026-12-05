@@ -367,6 +367,10 @@ body:has(.terminal.is-open) main { padding-bottom: max(5rem, min(31vh, 24rem)); 
 .evolution-progress-badge.is-active::before { content: '●'; margin-right: .4rem; }
 .evolution-totals { font-size: .88rem; }
 .evolution-refresh-note { margin-bottom: 0; font-size: .78rem; }
+.evolution-allowance-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(240px,1fr)); gap: 1rem; margin-block: 1rem; }
+.evolution-allowance-field { display: grid; gap: .4rem; align-content: start; }
+.evolution-allowance-field > input { width: 100%; }
+.evolution-allowance-field > label:last-child { display: flex; gap: .4rem; align-items: center; }
 .evolution-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem 1.5rem; }
 .evolution-facts dt { color: var(--muted); font-size: .82rem; }
 .evolution-facts dd { margin: .2rem 0 0; overflow-wrap: anywhere; }

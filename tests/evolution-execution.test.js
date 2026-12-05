@@ -7,6 +7,7 @@ const {setTimeout:delay} = require('node:timers/promises');
 const {evaluate,writeJSON} = require('../addons/gdli_evolution/evaluator');
 const controls = require('../addons/gdli_evolution/controls');
 const budgets = require('../addons/gdli_evolution/budgets');
+const execution = require('../addons/gdli_evolution/execution');
 const {isRunning} = require('../addons/godot_agent_cli/cli/src/processes');
 
 function fixture(t,source,limits) {
@@ -116,4 +117,46 @@ test('failure to publish an execution receipt cannot leave a live untracked eval
   fs.unlinkSync(path.join(p.root,'.gdli/evolution/running'));
   assert.deepEqual(controls.running(p.root),[]);
   assert.equal((await controls.stop(p.root)).stopped,true);
+});
+
+test('unlimited evaluator allowances preserve usage accounting and manual cancellation', async t => {
+  const unlimited=Object.fromEntries(Object.keys(budgets.defaults).map(key=>[key,null]));
+  const p=fixture(t,"process.stdin.resume();process.stdin.on('end',()=>setTimeout(()=>console.log('{}'),30));",unlimited);
+  const prior={day:new Date().toISOString().slice(0,10),jobs:100,runtimeMs:10_000_000};
+  writeJSON(path.join(p.root,'.gdli/evolution/usage.json'),prior);
+  await p.run();
+  assert.equal(budgets.usage(p.root).jobs,101);
+  assert.ok(budgets.usage(p.root).runtimeMs>prior.runtimeMs);
+  fs.writeFileSync(path.join(p.root,'runner.cjs'),'process.stdin.resume();setInterval(()=>{},1000);');
+  const pending=p.run('cancel-unlimited');
+  const cancelled=assert.rejects(pending,error=>error.code==='EVOLUTION_CANCELLED');
+  await until(()=>controls.running(p.root).length===1);
+  await controls.stop(p.root);
+  await cancelled;
+  assert.deepEqual(controls.running(p.root),[]);
+});
+
+test('an unlimited invocation still respects a finite daily runtime allowance', t => {
+  const p=fixture(t,'',{evaluatorTimeoutMs:null,maxRuntimeMsPerDay:100});
+  writeJSON(path.join(p.root,'.gdli/evolution/usage.json'),{day:new Date().toISOString().slice(0,10),jobs:1,runtimeMs:75});
+  const receipt=budgets.reserve(p.root);
+  assert.equal(receipt.timeoutMs,25);
+  assert.equal(receipt.reservedMs,25);
+  assert.throws(()=>budgets.reserve(p.root),error=>error.code==='EVOLUTION_BUDGET');
+  assert.throws(()=>budgets.limits(p.root,{evaluatorTimeoutMs:1_200_001}),/twenty minutes/);
+  for (const value of [-1,0,'unlimited',Infinity,1.5]) assert.throws(()=>budgets.limits(p.root,{maxJobsPerDay:value}),/Invalid/);
+});
+
+test('execution access is explicit per project and never expands evidence-only judging', () => {
+  const full=execution.settings(null,{sandbox:'danger-full-access'});
+  for (const stage of ['investigate','acceptance','propose','check']) {
+    const args=execution.args(stage,full,'response.txt');
+    assert.ok(args.includes('--dangerously-bypass-approvals-and-sandbox'));
+    assert.ok(!args.includes('--sandbox'));
+  }
+  assert.equal(execution.sandbox('acceptance',{}),'read-only');
+  assert.equal(execution.sandbox('propose',{}),'workspace-write');
+  assert.deepEqual(execution.args('judge',full,'judge.txt'),['exec','--sandbox','read-only','-c','approval_policy="never"','-o','judge.txt']);
+  assert.throws(()=>execution.settings(null,{sandbox:'unknown'}),/known sandbox/);
+  assert.throws(()=>execution.settings(null,{args:['--unsafe']}),/known sandbox/);
 });

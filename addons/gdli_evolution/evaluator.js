@@ -7,6 +7,7 @@ const {terminateProcess, isRunning} = require('../godot_agent_cli/cli/src/proces
 const {writeJSON, readJSON} = require('./runtime-state');
 const controls = require('./controls');
 const budgets = require('./budgets');
+const execution = require('./execution');
 
 const instructions = {
   acceptance: [
@@ -48,14 +49,15 @@ async function evaluate(job, runner, jobDir, context = {}) {
   const generation = root ? context.generation ?? controls.snapshot(root).generation : null;
   if (root) controls.assertActive(root, generation);
   const file = path.join(jobDir, 'response.json');
-  const identity = createHash('sha256').update(JSON.stringify({job, runner:runner || null, generation})).digest('hex');
+  const access = execution.settings(root,context.execution);
+  const identity = createHash('sha256').update(JSON.stringify({job, runner:runner || null, generation,
+    sandbox:runner ? null : execution.sandbox(job.stage,access)})).digest('hex');
   const cached = readJSON(path.join(jobDir, 'response-context.json'));
   if (fs.existsSync(file) && cached?.identity === identity) return readJSON(file);
   const lastMessage = path.join(jobDir, 'last-message.txt');
   const command = runner?.command || process.env.CODEX_APP_RUNTIME_CLI_PATH || 'codex';
   const judge = job.stage === 'judge';
-  const args = runner ? runner.args || [] : ['exec', '--sandbox',
-    judge || ['investigate','acceptance'].includes(job.stage) ? 'read-only' : 'workspace-write', '-o', lastMessage];
+  const args = runner ? runner.args || [] : execution.args(job.stage,access,lastMessage);
   if (!runner && judge) {
     const schema = path.join(jobDir, 'judgment-schema.json');
     writeJSON(schema, judgmentSchema);
@@ -92,7 +94,8 @@ async function evaluate(job, runner, jobDir, context = {}) {
       if (root && child.pid) {
         activeFile = path.join(controls.folder(root), 'running', randomUUID() + '.json');
         writeJSON(activeFile, {owner:process.pid,pid:child.pid,generation,stage:job.stage,at:new Date().toISOString(),
-          jobId:path.basename(jobDir), findingId:job.findingId, packetId:job.packet?.id});
+          jobId:path.basename(jobDir), findingId:job.findingId, packetId:job.packet?.id,
+          sandbox:runner ? 'project-runner' : execution.sandbox(job.stage,access)});
       }
     };
     if (root) await controls.withDeliveryFence(root,generation,launch); else launch();
@@ -106,7 +109,15 @@ async function evaluate(job, runner, jobDir, context = {}) {
           }
         });
       }
-      timeout = setTimeout(() => abort(new Error('Evaluator exceeded its runtime limit')), receipt.timeoutMs);
+      if (receipt.timeoutMs !== null) {
+        const deadline = Date.now() + receipt.timeoutMs;
+        const arm = () => {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) abort(new Error('Evaluator exceeded its runtime limit'));
+          else timeout = setTimeout(arm, Math.min(remaining,2147483647));
+        };
+        arm();
+      }
       if (root) poll = setInterval(() => {
         try { controls.assertActive(root,generation); } catch (error) { abort(error); }
       },100);

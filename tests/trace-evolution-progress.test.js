@@ -167,3 +167,83 @@ test('empty review lists keep a live region so newly generated evidence and find
   const packets=await (await fetch(dashboard.url+'reviews',{headers})).json();
   assert.ok(packets.fragments['review-list:packets'].includes('/packet?id='+packet.id));
 });
+
+test('finding decisions expose recorded reasons, frozen experiments and history without changing lifecycle state', async t => {
+  const p=fixture(t), {packet,id,state}=openFinding(p.root);
+  const experiment=review.prepare(p.root, [{id:randomUUID(),at:new Date().toISOString(),durationMs:1,
+    source:'experiment',harness:'human',verb:'inspect',target:'game',outcome:'error'}], {source:'experiment'});
+  const note='Promising patch; frozen replay blocked by <sandbox>. Requires host validation.';
+  const deferred=lifecycle.apply(p.root,id,state.revision,{kind:'decision',disposition:'defer',note,
+    experiment:{packetId:experiment.id,burstIds:[experiment.bursts[0].id]}});
+  const before=snapshot(path.join(p.root,'.gdli/evolution'));
+  const dashboard=await startDashboard(p.root,{port:0});
+  t.after(dashboard.close);
+  const headers={'X-GDLI-Evolution-Status':'1'};
+  const read=async route => (await (await fetch(dashboard.url+route,{headers})).json()).fragments;
+  for (const route of ['evolution','finding?id='+id]) {
+    const fragments=await read(route), html=Object.values(fragments).join('');
+    assert.match(html,/Recorded decision · Deferred/);
+    assert.match(html,/frozen replay blocked by &lt;sandbox&gt;/);
+    assert.doesNotMatch(html,/<sandbox>/);
+    assert.ok(html.includes('/packet?id='+experiment.id));
+    assert.ok(html.includes('/burst?packet='+experiment.id+'&amp;id='+experiment.bursts[0].id));
+    assert.match(html,/202\d-\d\d-\d\d/);
+    assert.doesNotMatch(html,/data-evolution-action/);
+  }
+  for (const route of ['reviews?tab=findings','packet?id='+packet.id]) {
+    const html=Object.values(await read(route)).join('');
+    assert.ok(html.includes('/finding?id='+id+'#evolution-decision'));
+    assert.match(html,/Why deferred\?/);
+  }
+  assert.deepEqual(snapshot(path.join(p.root,'.gdli/evolution')),before);
+  lifecycle.apply(p.root,id,deferred.revision,{kind:'reopen',note:'Revisit using a working Godot environment.'});
+  const html=(await read('finding?id='+id))['finding-detail:'+id];
+  assert.doesNotMatch(html,/Recorded decision · Deferred|Why deferred\?/);
+  assert.match(html,/Evolution decision history · 2/);
+  assert.match(html,/Reopened/);
+  assert.match(html,/Revisit using a working Godot environment/);
+  assert.match(html,/frozen replay blocked by &lt;sandbox&gt;/);
+});
+
+test('rejection and merge explanations link to their finding and merge target', t => {
+  const p=fixture(t), first=openFinding(p.root), target=openFinding(p.root);
+  lifecycle.apply(p.root,first.id,first.state.revision,{kind:'decision',disposition:'merge',
+    mergeInto:target.id,note:'The second finding covers the same issue.'});
+  lifecycle.apply(p.root,target.id,target.state.revision,{kind:'decision',disposition:'reject',
+    note:'The cited evidence does not reproduce this claim.'});
+  const progress=createProgress(p.root,evolution.readEvolution(p.root));
+  assert.match(progress.findingStatus(first.id),/Why merged\?/);
+  assert.match(progress.findingStatus(target.id),/Why rejected\?/);
+  assert.ok(progress.findingDetail(first.id).includes('/finding?id='+target.id));
+  assert.match(progress.findingDetail(target.id),/The cited evidence does not reproduce this claim/);
+});
+
+test('dashboard allowance editing requires same-origin authorization, preserves other settings and rejects stale saves', async t => {
+  const p=fixture(t), config={execution:{sandbox:'danger-full-access'},delivery:{mode:'review'},minBursts:31};
+  p.write('config.json',config);
+  const beforeUsage=require('../addons/gdli_evolution/budgets').usage(p.root);
+  const dashboard=await startDashboard(p.root,{port:0});
+  t.after(dashboard.close);
+  const html=await (await fetch(dashboard.url+'evolution')).text();
+  assert.match(html,/data-evolution-limits/);
+  const revision=html.match(/data-evolution-limits data-revision="([a-f0-9]{64})"/)[1];
+  const token=html.match(/data-token="([a-f0-9]{64})"/)[1];
+  const headers={'Content-Type':'application/json',Origin:new URL(dashboard.url).origin,'X-GDLI-Console':token};
+  const limits={maxJobsPerDay:null,maxRuntimeMsPerDay:null,evaluatorTimeoutMs:null,maxOperationalFailures:null};
+  const send=(data,extra={})=>fetch(dashboard.url+'evolution/limits',{method:'POST',headers:{...headers,...extra},body:JSON.stringify(data)});
+  assert.equal((await fetch(dashboard.url+'evolution/limits')).status,405);
+  assert.equal((await send({revision,limits},{'X-GDLI-Console':'bad'})).status,403);
+  assert.equal((await send({revision,limits},{Origin:'https://evil.test'})).status,403);
+  assert.equal((await send({revision,limits:{...limits,maxJobsPerDay:'unlimited'}})).status,400);
+  assert.equal((await send({revision,limits,execution:{sandbox:'read-only'}})).status,400);
+  const saved=await send({revision,limits});
+  assert.equal(saved.status,200);
+  const updated=await saved.json();
+  assert.notEqual(updated.revision,revision);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(p.root,'.gdli/evolution/config.json'),'utf8')),{...config,limits});
+  assert.equal((await send({revision,limits})).status,409);
+  assert.deepEqual(require('../addons/gdli_evolution/budgets').usage(p.root),beforeUsage);
+  const refreshed=await (await fetch(dashboard.url+'evolution',{headers:{'X-GDLI-Evolution-Status':'1'}})).json();
+  assert.match(refreshed.fragments.details,/Unlimited invocations/);
+  assert.doesNotMatch(JSON.stringify(refreshed.fragments),/data-evolution-limits|data-token/);
+});

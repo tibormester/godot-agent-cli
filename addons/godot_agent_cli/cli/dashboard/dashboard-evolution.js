@@ -30,6 +30,50 @@
   });
 })();
 
+// Allowance forms are outside live regions so refreshes preserve unsaved edits.
+(() => {
+  document.addEventListener('change', event => {
+    const toggle = event.target.closest?.('[data-unlimited]');
+    const form = toggle?.closest('form[data-evolution-limits]');
+    if (!form) return;
+    const input = form.elements.namedItem(toggle.dataset.unlimited);
+    input.disabled = toggle.checked;
+    input.required = !toggle.checked;
+  });
+  document.addEventListener('submit', async event => {
+    const form = event.target.closest?.('form[data-evolution-limits]');
+    if (!form) return;
+    event.preventDefault();
+    if (form.dataset.saving || !form.reportValidity()) return;
+    const limits = {};
+    for (const input of form.querySelectorAll('input[data-scale]')) {
+      const unlimited = form.querySelector(`[data-unlimited="${input.name}"]`).checked;
+      limits[input.name] = unlimited ? null : Math.round(Number(input.value) * Number(input.dataset.scale));
+    }
+    const result = form.querySelector('[data-evolution-limits-result]');
+    const controls = [...form.querySelectorAll('input,button')].map(input => [input,input.disabled]);
+    form.dataset.saving = '1';
+    controls.forEach(([input]) => { input.disabled = true; });
+    result.classList.remove('error');
+    result.textContent = 'Saving allowances…';
+    try {
+      const response = await fetch('/evolution/limits',{method:'POST',
+        headers:{'Content-Type':'application/json','X-GDLI-Console':document.querySelector('[data-terminal]')?.dataset.token || ''},
+        body:JSON.stringify({revision:form.dataset.revision,limits})});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Unable to save evaluator allowances.');
+      form.dataset.revision = data.revision;
+      result.textContent = 'Allowances saved. They apply to future evaluator launches.';
+    } catch (error) {
+      result.classList.add('error');
+      result.textContent = error.message;
+    } finally {
+      delete form.dataset.saving;
+      controls.forEach(([input,disabled]) => { input.disabled = disabled; });
+    }
+  });
+})();
+
 // Refresh status regions without replacing user-owned approval forms or filters.
 (() => {
   let timer, request;

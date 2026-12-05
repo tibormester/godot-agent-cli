@@ -41,7 +41,14 @@ function readEvolutionHistory(root) {
   } catch (error) { view.warnings.push(error.message); return view; }
   for (const id of ids) {
     try {
-      const state = lifecycle.replay(lifecycle.history(root, id)).state;
+      const history = lifecycle.history(root, id);
+      const state = lifecycle.replay(history).state;
+      // Evolution has its own journal, separate from the original trace review.
+      // Keep its recorded explanations available even after a finding reopens.
+      state.decisionHistory = history.filter(entry =>
+        ['decision','propose','verdict','approve','reject-delivery','reopen','correction'].includes(entry.kind))
+        .map(({kind, disposition, verdict, at, note, mergeInto, experiment}) =>
+          ({kind, disposition, verdict, at, note, mergeInto, experiment}));
       view.findings.push(state);
       const attempt = state.attempts.at(-1);
       if (state.status === 'awaiting-approval' && attempt) view.pending.push({state, attempt});
@@ -152,11 +159,38 @@ function verificationText(attempt, state) {
   return messages.map(text => `<p class="meta">${esc(text)}</p>`).join('');
 }
 
+function allowances(root, view) {
+  if (!view.installed) return '';
+  const file = path.join(addon(root),'budgets.js');
+  if (!fs.existsSync(file)) return '';
+  try {
+    const budgets = require(file);
+    if (typeof budgets.saveLimits !== 'function') return section('Evaluator allowances','<p>Update Evolution to edit evaluator allowances here.</p>');
+    const {revision} = budgets.configuration(root), limits = budgets.limits(root);
+    const fields = [
+      ['maxJobsPerDay','Evaluator invocations per day',1,1,undefined],
+      ['maxRuntimeMsPerDay','Evaluator runtime per day (minutes)',60000,0.01,undefined],
+      ['evaluatorTimeoutMs','Runtime per invocation (minutes)',60000,0.01,20],
+      ['maxOperationalFailures','Consecutive operational failures per job',1,1,undefined],
+    ].map(([key,label,scale,step,max]) => {
+      const unlimited = limits[key] === null;
+      return `<div class="evolution-allowance-field"><label for="limit-${key}">${label}</label>
+        <input id="limit-${key}" name="${key}" type="number" min="${1/scale}" step="${scale === 1 ? step : 'any'}"${max ? ` max="${max}"` : ''} data-scale="${scale}" value="${unlimited ? '' : limits[key]/scale}"${unlimited ? ' disabled' : ' required'}>
+        <label><input type="checkbox" data-unlimited="${key}"${unlimited ? ' checked' : ''}> Unlimited</label></div>`;
+    }).join('');
+    return section('Evaluator allowances', `<p>Daily usage resets at midnight UTC. Changes apply to future evaluator launches; running invocations keep their existing allowance.</p>
+      <form data-evolution-limits data-revision="${revision}"><div class="evolution-allowance-fields">${fields}</div>
+        <p class="meta">Unlimited runtime removes automatic timeouts. Stop still cancels active evaluators. Candidate attempt limits and delivery approval are separate.</p>
+        <button class="button" type="submit">Save allowances</button><p role="status" data-evolution-limits-result></p></form>`);
+  } catch (error) { return section('Evaluator allowances',`<p class="error">${esc(error.message)}</p>`); }
+}
+
 function evolutionPage(root, view = readEvolution(root), progress) {
   const base = commitBase(root);
   let body = `<div class="page-head"><div><h1>Evolution</h1><p class="meta">Review waiting proposals and every change delivered by Evolution.</p></div></div>`;
   body += pendingNotice(view);
   body += progress?.details() || '';
+  body += allowances(root,view);
   if (!view.installed) body += '<p class="notice">GDLI Evolution is not installed in this project. Core playtesting and trace review remain available.</p>';
   if (view.warnings.length) body += section('History warnings', view.warnings.map(w => `<p class="error">${esc(w)}</p>`).join(''));
   const policyFile = path.join(addon(root), 'policy.js');
@@ -213,4 +247,12 @@ async function action(root, body) {
   catch (error) { throw Object.assign(new Error(error.message), {statusCode:409}); }
 }
 
-module.exports = {readEvolution, statusSummary, remoteBase, pendingNotice, evolutionPage, diffPage, action};
+async function saveAllowances(root, input) {
+  const file = path.join(addon(root),'budgets.js');
+  if (!fs.existsSync(file)) throw Object.assign(new Error('Install GDLI Evolution to edit evaluator allowances.'),{statusCode:409});
+  const budgets = require(file);
+  if (typeof budgets.saveLimits !== 'function') throw Object.assign(new Error('Update GDLI Evolution to edit evaluator allowances.'),{statusCode:409});
+  return budgets.saveLimits(root,input);
+}
+
+module.exports = {readEvolution, statusSummary, remoteBase, pendingNotice, evolutionPage, diffPage, action, saveAllowances};

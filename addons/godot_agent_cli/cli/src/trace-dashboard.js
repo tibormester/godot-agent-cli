@@ -168,18 +168,18 @@ async function startDashboard(root, {port} = {}) {
       const url = new URL(req.url, origin);
       if (url.origin !== origin || req.url.length > 4096) throw httpError(400, 'Invalid dashboard URL');
       const route = url.pathname;
-      if (route === '/evolution/action') {
+      if (route === '/evolution/action' || route === '/evolution/limits') {
         const json = (code, data) => send(code, 'application/json', JSON.stringify(data));
         if (req.method !== 'POST') {
           res.setHeader('Allow', 'POST');
-          return json(405, {error:'Use the approval controls on the Evolution page.'});
+          return json(405, {error:'Use the controls on the Evolution page.'});
         }
         if (req.headers['x-gdli-console'] !== consoleToken || req.headers.origin !== origin || url.search ||
           ![undefined, 'same-origin'].includes(req.headers['sec-fetch-site'])) {
-          return json(403, {error:'Review the proposal from this dashboard.'});
+          return json(403, {error:'Use the Evolution controls from this dashboard.'});
         }
-        try { return json(200, await evolution.action(root, await jsonInput(req))); }
-        catch (error) { return json(error.statusCode || 500, {error:error.statusCode ? error.message : 'Unable to act on this proposal. Reload its current status.'}); }
+        try { return json(200, await (route === '/evolution/limits' ? evolution.saveAllowances : evolution.action)(root, await jsonInput(req))); }
+        catch (error) { return json(error.statusCode || 500, {error:error.statusCode ? error.message : 'Unable to update Evolution. Reload its current status.'}); }
       }
       if (route === '/console') {
         const json = (code, data) => send(code, 'application/json', JSON.stringify(data));
