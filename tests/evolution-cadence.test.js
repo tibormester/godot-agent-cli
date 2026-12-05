@@ -85,6 +85,29 @@ test('the quiet deadline resets on activity, drains all ready stages, and stays 
   assert.equal(ticks,stages.length);
 });
 
+test('an early timer wake rearms the quiet deadline without another filesystem event', async t => {
+  const p = fixture(t), idleMs = 250;
+  const nativeTimeout = global.setTimeout;
+  let earlyWake = false, ticks = 0;
+  t.mock.method(global, 'setTimeout', (callback, ms, ...args) => {
+    if (callback.name === 'work' && !earlyWake) {
+      earlyWake = true;
+      return nativeTimeout(callback, 0, ...args);
+    }
+    return nativeTimeout(callback, ms, ...args);
+  });
+  // Startup recovers no raw events, so no later cursor write can rescue the
+  // discarded wake. Only rearming the timer can advance this activity.
+  p.activity();
+  p.watch({idleMs, tick:async () => { ticks++; return {job:'idle'}; }});
+  await delay(40);
+  assert.equal(earlyWake, true);
+  assert.equal(ticks, 0);
+  await until(() => ticks === 1 && p.cursor().completed);
+  await delay(40);
+  assert.equal(ticks, 1);
+});
+
 test('new development during evaluation postpones its next stage, then follows a persisted retryAt', async t => {
   const p = fixture(t), idleMs = 170;
   let release, ticks = 0;

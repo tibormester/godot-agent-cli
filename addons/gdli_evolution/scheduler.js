@@ -101,6 +101,7 @@ function subscribe(root, {idleMs = HOUR, backoffMs = 60_000, tick = runStage, no
   async function work() {
     if (busy || stopped) return;
     busy = true;
+    let retryDelay;
     try {
       // Serialize only the cursor updates. A second editor sleeps while the
       // owner evaluates, and receives a filesystem event when the lease clears.
@@ -147,10 +148,15 @@ function subscribe(root, {idleMs = HOUR, backoffMs = 60_000, tick = runStage, no
       notice(failure?.message);
     } catch (error) {
       notice(error.message);
-      if (!stopped) timer = setTimeout(schedule, backoffMs);
-      return;
-    } finally { busy = false; ownsWork = false; }
-    schedule();
+      retryDelay = backoffMs;
+    } finally {
+      busy = false;
+      ownsWork = false;
+      // Timers may wake before the wall-clock deadline, or activity may move
+      // it while we acquire the lock. An unclaimed wake still needs a timer.
+      if (retryDelay === undefined) schedule();
+      else if (!stopped) timer = setTimeout(schedule, retryDelay);
+    }
   }
   async function watch() {
     if (stopped) return;
