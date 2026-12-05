@@ -1,4 +1,4 @@
-const META_VERBS = new Set(['launch', 'status', 'kill', 'check', 'install', 'help', 'verbs']);
+const META_VERBS = new Set(['launch', 'status', 'kill', 'check', 'logs', 'install', 'help', 'verbs']);
 
 function printOk(data, json, env, showData) {
   const diff = env && env.diff;
@@ -109,11 +109,12 @@ Set up the addon in your Godot project:
 
 Other:
   gdli check                                                 compile-check every .gd -> 'ok' or errors
+  gdli logs [--tail <n>] [--game|--editor]                   recent Godot stdout/stderr (default: 50 lines)
   gdli traces dashboard                                      browse playtests and evidence in a browser
   gdli traces help                                           record local calls and review evidence
 
 Client-meta verbs (work offline):
-  launch, status, kill, check, install, help, verbs, traces
+  launch, status, kill, check, logs, install, help, verbs, traces
 
 Once an instance is up, 'gdli verbs' lists every live server verb (scene load, node add, inspect,
 screenshot, ...) and 'gdli help <verb>' details one. --godot/--scene apply to 'gdli launch' only.

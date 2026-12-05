@@ -36,7 +36,7 @@ gdli click --ref '@e4' --diff --ticks 1
 gdli screenshot --game --out after.webp
 ```
 
-The click goes through Godot’s input system. Its diff lists added and removed node paths, plus changed properties with their old and new values. For a button that opens a menu, look for the menu’s `visible` property changing to `true` or a new menu node. Open the two screenshots to check what appeared on screen. Screenshots use WebP by default. To save a PNG, use `--format png --out after.png`.
+The click goes through Godot’s input system. Its diff lists added and removed node paths, plus changed properties with their old and new values. For a button that opens a menu, look for the menu’s `visible` property changing to `true` or a new menu node. Open the two screenshots to check what appeared on screen. Screenshots use WebP by default. To save a PNG, use `--format png --out after.png`. `--path` is accepted as a synonym for `--out`.
 
 For a keyboard interaction, use `gdli key Space`. Use `gdli help drag` for dragging between nodes and `gdli help act` for actions defined in the project’s Input Map.
 
@@ -87,6 +87,8 @@ Session names are 1–48 characters. Start with a lowercase letter or digit. The
 ## Check scripts and run GDScript
 
 `gdli check` compiles the project’s GDScript files from disk. It prints `ok` on success or lists failing files and exits with code 1. It can use a running instance or start Godot headlessly. Failed CLI commands appear in `.gdli/failures.log` for the default session and `.gdli/sessions/<name>/failures.log` for named sessions.
+
+`gdli logs [--tail <n>]` prints the spawned Godot process’s own stdout/stderr — engine warnings, script `print()`/`push_error()` output, and crash text — not GDLI’s own command log. It auto-routes like other commands: the running game if one is up, else the running editor, else whichever of the two logged most recently (useful right after a crashed launch). `--tail` defaults to 50 lines; pass `--game`/`--editor` to pick a mode explicitly. These logs live at `.gdli/launch-game.log` / `.gdli/launch-editor.log` (or under `.gdli/sessions/<name>/` for a named session) and are overwritten each time that mode is launched.
 
 Use `eval` for a question about live state. These commands count the open scene’s immediate children, save the expression under a name, and run it again.
 

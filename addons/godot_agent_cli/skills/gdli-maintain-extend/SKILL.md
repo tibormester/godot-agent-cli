@@ -17,7 +17,7 @@ Paths below are relative to `addons/godot_agent_cli/` in the project.
 | --- | --- |
 | `cli/bin/gdli.js` | Global flags, lifecycle commands, routing calls, and failure logging. |
 | `cli/src/router.js` and `cli/src/client.js` | Port discovery, TCP requests, and command lookup and target selection from the registry. |
-| `cli/src/timing.js` and `cli/src/launch.js` | Time budgets, process launch and shutdown, editor play control, and the headless script checker. |
+| `cli/src/timing.js` and `cli/src/launch.js` | Time budgets, process launch and shutdown, editor play control, the headless script checker, and tailing the spawned process's captured stdout/stderr (`gdli logs`). |
 | `cli/src/format.js` and `cli/src/install.js` | Output, offline help, and addon installation. |
 | `plugin.gd` and `core/server.gd` | Editor integration, the game autoload, plugin discovery, command dispatch, refs, and per-process session state. |
 | `core/registry.gd` and `core/config.gd` | Command metadata and the disabled modules stored in `config.json`. |

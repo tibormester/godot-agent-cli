@@ -179,6 +179,58 @@ function isFailureList(value) {
   return Array.isArray(value) && value.every((file) => typeof file === 'string' && file.length > 0);
 }
 
+// Last n non-empty-trailing lines of a text file, or null if it doesn't exist.
+function tailLines(filePath, n) {
+  let text;
+  try {
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  const lines = text.split(/\r?\n/);
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+  return lines.slice(-n);
+}
+
+// Recent stdout/stderr from the spawned Godot process for this session (game or editor),
+// captured by startChild() into launch-<mode>.log. Same auto-routing as every other verb:
+// prefers the running game, falls back to the editor, and falls back further to whichever
+// log file is newest when neither is currently up (e.g. right after a crashed launch).
+async function logs(opts) {
+  const root = projectRoot(opts.cwd);
+  const session = currentSession();
+  const tail = Number.isInteger(opts.tail) && opts.tail > 0 ? opts.tail : 50;
+  const dir = sessionDir(root, session);
+
+  let mode = opts.editor ? 'editor' : opts.game ? 'game' : null;
+  if (!mode) {
+    const [game, editor] = await Promise.all(['game', 'editor'].map((m) => discover(root, m, session)));
+    mode = game ? 'game' : editor ? 'editor' : null;
+  }
+  if (!mode) {
+    let newest = null;
+    for (const m of ['game', 'editor']) {
+      try {
+        const stat = fs.statSync(path.join(dir, `launch-${m}.log`));
+        if (!newest || stat.mtimeMs > newest.mtimeMs) newest = { mode: m, mtimeMs: stat.mtimeMs };
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    mode = newest?.mode;
+  }
+  if (!mode) {
+    return { ok: false, line: `no logs found for session '${session}' (nothing has been launched yet)` };
+  }
+
+  const logPath = path.join(dir, `launch-${mode}.log`);
+  const lines = tailLines(logPath, tail);
+  if (lines === null) {
+    return { ok: false, line: `no log file for ${mode} (${logPath})` };
+  }
+  const line = lines.length ? lines.join('\n') : '(empty)';
+  return { ok: true, mode, path: logPath, lines, line };
+}
+
 // Headless compile-check fallback for `gdli check` when no instance is running: boot Godot with the
 // bundled checker script and parse its JSON sentinel + the engine's parse-error text (file:line).
 async function check(opts) {
@@ -283,4 +335,4 @@ function runGodotCheck(godot, root, opts) {
   });
 }
 
-module.exports = { launch, status, kill, check, parseCheckResult, isFailureList, projectRoot, DEFAULT_GODOT };
+module.exports = { launch, status, kill, check, logs, parseCheckResult, isFailureList, projectRoot, DEFAULT_GODOT };
