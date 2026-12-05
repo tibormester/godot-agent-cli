@@ -71,12 +71,8 @@ function numberAfter(tokens, flag, coerce) {
   return value;
 }
 
-function hasSettleConsumer(tokens) {
-  return tokens.includes('--mark') || tokens.includes('--diff');
-}
-
 function settleAllowanceMs(tokens = []) {
-  if (!Array.isArray(tokens) || !hasSettleConsumer(tokens)) return 0;
+  if (!Array.isArray(tokens)) return 0;
   const seconds = numberAfter(tokens, '--time', Number);
   if (seconds != null) return Math.round(seconds * 1000);
   const physicsFrames = numberAfter(tokens, '--physics', (v) => parseInt(v, 10));

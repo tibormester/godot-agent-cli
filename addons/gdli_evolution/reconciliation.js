@@ -67,6 +67,8 @@ async function reconcile(root, original, note, context, config) {
         const events=experiment ? review.packetById(root,experiment.packetId).events : [];
         evaluation=acceptance.verify(approved.acceptance,output.evaluation,{baseRevision:base,candidateRevision:candidate,events});
         const ids=new Map(events.map(event=>[event.id,event]));
+        // Human-approved process receipts may have no GDLI events. Authenticate
+        // citations when supplied; their absence does not invalidate the run.
         for (const check of evaluation.checks) for (const [phase,revision] of [['baseline',base],['candidate',candidate]]) {
           if (!check[phase].evidenceIds.every(id=>{
             const event=ids.get(id);

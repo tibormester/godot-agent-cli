@@ -190,6 +190,7 @@ function evolutionFixture(t, {subject = 'addons/combat/gdli_module.gd', checkerH
       if(mode==='advance' && previous===0) require('node:child_process').execFileSync('git',['commit','--allow-empty','-qm','Progress during verification'],{cwd:job.projectRoot});
       if(mode==='source-edit') fs.writeFileSync('unexpected-helper.js','module.exports=true;');
       function receipt(cwd,revision,outcome) {
+        if(mode==='no-citations') return {exitCode:outcome==='error'?1:0,timedOut:false,evidenceIds:[],rationale:'Observed process completion without GDLI events'};
         const id=require('node:crypto').randomUUID(),at=new Date().toISOString();
         const folder=path.join(cwd,'.gdli/traces/events',at.slice(0,10),'experiment',at.slice(11,13));
         fs.mkdirSync(folder,{recursive:true});
@@ -370,6 +371,22 @@ test('Git conflicts keep the original proposal pending without running an agent 
   assert.equal(result.state.attempts.length,1);
   assert.equal(f.git('rev-parse','HEAD'),head);
   assert.equal(fs.existsSync(path.join(f.root,'.gdli/evolution/reconciliation-calls.jsonl')),false);
+});
+
+test('human approval delivers a verified integration without GDLI trace citations', async t => {
+  const f=evolutionFixture(t,{reconcileMode:'no-citations'});
+  await f.worker.tick(f.root);
+  const state=(await f.worker.tick(f.root)).state, attempt=state.attempts.at(-1);
+  f.git('commit','--allow-empty','-qm','Advance branch');
+  const delivered=await f.worker.approve(f.root,f.id,{revision:state.revision,candidate:attempt.candidateRevision,note:'Reviewed process results and approved the patch'});
+  assert.equal(delivered.job,'land');
+  assert.equal(delivered.reconciled,true);
+  const integrated=delivered.state.attempts.at(-1);
+  assert.equal(integrated.evaluation.grounded,false);
+  assert.deepEqual(integrated.evaluation.checks[0].candidate.evidenceIds,[]);
+  assert.equal(integrated.delivery.mode,'approval');
+  assert.equal(integrated.approval.note,'Reviewed process results and approved the patch');
+  assert.equal(f.git('rev-parse','HEAD'),integrated.candidateRevision);
 });
 
 for (const mode of ['reject','bad-proof','source-edit','unknown-citation']) test('integration verification '+mode+' cannot authorize delivery', async t => {

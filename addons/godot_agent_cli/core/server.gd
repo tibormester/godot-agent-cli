@@ -282,6 +282,10 @@ func _dispatch(c: Dictionary, id: String, cmd: String, params: Dictionary) -> vo
 		return
 	var handler: Callable = e["handler"]
 	var meta: Dictionary = e["meta"]
+	var wait_error: Variant = _validate_wait(params)
+	if Registry.is_err(wait_error):
+		_reply_err(c, id, str(wait_error["code"]), str(wait_error["message"]))
+		return
 
 	# --diff / --mark are cross-cutting and handled HERE, so every verb (and plugin) gets them for
 	# free and never sees them. Bare --diff = whole-scene before/after this command; --diff <mark> =
@@ -309,8 +313,8 @@ func _dispatch(c: Dictionary, id: String, cmd: String, params: Dictionary) -> vo
 		return
 
 	var response := {"id": id, "ok": true, "data": result}
+	await _settle(params)
 	if want_diff or not mark_name.is_empty():
-		await _settle(params)
 		var after := _scene_snapshot(ignores)
 		if want_diff:
 			var base: Dictionary = _marks.get(diff_mark, {}) if not diff_mark.is_empty() else before
@@ -509,9 +513,20 @@ func ignore_clear() -> Dictionary:
 	_global_ignores.clear()
 	return {"ignores": []}
 
+func _validate_wait(params: Dictionary, synchronous := false) -> Variant:
+	var modes := 0
+	for key in ["ticks", "physics", "time"]:
+		if params.has(key):
+			modes += 1
+	if modes > 1:
+		return err("bad_params", "Wait modes --ticks, --physics and --time are mutually exclusive")
+	if synchronous and modes > 0:
+		return err("bad_params", "gdli() is synchronous and cannot wait with --ticks, --physics or --time")
+	return null
+
 func _settle(params: Dictionary) -> void:
-	# Variable post-command delay before the --diff/--mark "after" snapshot. One of (mutually
-	# exclusive, precedence time > physics > ticks); default = 0 idle frames (snapshot immediately).
+	# Post-command wait, independent of snapshots. Validation admits at most one clock.
+	# When requested, the --diff/--mark after-snapshot is captured after this wait.
 	if params.has("time"):
 		await get_tree().create_timer(float(params["time"])).timeout
 	elif params.has("physics"):
@@ -595,6 +610,9 @@ func _verb_from_tokens(tokens: Array) -> Variant:
 	return err("not_found", "unknown verb: " + rendered.strip_edges())
 
 func _call_sync_with_core(entry: Dictionary, params: Dictionary) -> Variant:
+	var wait_error: Variant = _validate_wait(params, true)
+	if Registry.is_err(wait_error):
+		return wait_error
 	var want_diff := params.has("diff")
 	var mark_name := str(params.get("mark", ""))
 	var diff_mark := ""
@@ -622,6 +640,9 @@ func _call_sync_with_core(entry: Dictionary, params: Dictionary) -> Variant:
 	return response
 
 func _call_with_core(entry: Dictionary, params: Dictionary) -> Variant:
+	var wait_error: Variant = _validate_wait(params)
+	if Registry.is_err(wait_error):
+		return wait_error
 	var meta: Dictionary = entry["meta"]
 	var want_diff := params.has("diff")
 	var mark_name := str(params.get("mark", ""))
@@ -642,9 +663,9 @@ func _call_with_core(entry: Dictionary, params: Dictionary) -> Variant:
 	result = Registry.checked_result(entry, result)
 	if Registry.is_err(result):
 		return result
+	await _settle(params)
 	if not want_diff and mark_name.is_empty():
 		return result
-	await _settle(params)
 	var after := _scene_snapshot(ignores)
 	var response := {"data": result}
 	if want_diff:

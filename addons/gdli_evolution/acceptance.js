@@ -133,7 +133,7 @@ function outcome(check, receipt) {
 }
 function normalizeReceipt(check,input,events,revision) {
   if (!input || !Number.isSafeInteger(input.exitCode) || input.exitCode < 0 || input.exitCode > 255 || input.timedOut !== false ||
-      !Array.isArray(input.evidenceIds) || !input.evidenceIds.length || input.evidenceIds.length > 128 ||
+      !Array.isArray(input.evidenceIds) || input.evidenceIds.length > 128 ||
       input.evidenceIds.some(id => typeof id !== 'string' || !id || id.length > 300)) throw new Error('Replay needs a completed exit code, timeout result and evidence citations');
   const receipt = {exitCode:input.exitCode,timedOut:false,evidenceIds:[...new Set(input.evidenceIds)],rationale:text(input.rationale,'replay rationale')};
   if (check.template === 'gdli-json-v1') {
@@ -145,8 +145,11 @@ function normalizeReceipt(check,input,events,revision) {
   if (input.outcome !== undefined && input.outcome !== receipt.outcome) throw new Error('Replay outcome contradicts its recorded output');
   const expectedCommand = check.command.tool + ' ' + check.command.args.join(' ');
   // Current traces normally record outcomes, not complete result JSON. A supplied
-  // JSON value is useful to a reviewer but cannot automatically authenticate itself.
+  // JSON value or a completed process receipt without GDLI events is useful to a
+  // human reviewer but cannot automatically authenticate itself. Empty citations
+  // must never ground automatic delivery through Array.every's vacuous truth.
   receipt.grounded = check.template === 'exit-code-v1' && check.command.tool === 'gdli' && check.assertion.exitCode === 0 &&
+    receipt.evidenceIds.length > 0 &&
     receipt.evidenceIds.every(id => {
       const event = events.get(id);
       return event && event.source === 'experiment' && event.reviewActivity === true && ['ok','error'].includes(event.outcome) &&

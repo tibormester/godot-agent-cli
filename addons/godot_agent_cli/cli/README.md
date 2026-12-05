@@ -47,7 +47,7 @@ Before starting a sequence, run `gdli inspect --game --mark before_action`. Play
 | When you need to | Use |
 | --- | --- |
 | See what a single action changed | Append `--diff` to the action. Add `--data` to include its ordinary result. |
-| Give the game time to update before a diff or mark | `--ticks 2` waits two idle frames, `--physics 2` waits two physics frames, or `--time 0.5` waits half a second. |
+| Give the game time to update after a command | `--ticks 2` waits two idle frames, `--physics 2` waits two physics frames, or `--time 0.5` waits half a second. Choose one mode. Snapshots are optional and happen after the wait. |
 | Exclude a changing subtree from one diff | `--ignore "HUD/Clock"` with the path or glob from your scene. |
 | Exclude it throughout the session | `gdli ignore add HUD/Clock`. List exclusions with `gdli ignore list` and restore the subtree with `gdli ignore remove HUD/Clock`. |
 
@@ -67,7 +67,7 @@ You can start and stop a scene with Godot’s usual editor controls. GDLI can al
 | Stop a game started through the editor | `gdli kill --in-editor` |
 | Stop a standalone game launched by GDLI | `gdli kill --game` |
 
-If a command needs a live process, GDLI can launch one automatically. With the game and editor closed, bare `eval` starts a headless game. Use `--headless` to request that mode for another command. An existing session in the selected mode takes precedence. Pass `--timeout 10s` to allow ten seconds per request to connect and receive a complete response. Use `--timewarning 5s` for a progress warning. These flags accept `ms`, `s`, and `m`, and can be set on `launch` as session defaults. Requested settle time for `--diff` or `--mark` is added to both budgets.
+If a command needs a live process, GDLI can launch one automatically. With the game and editor closed, bare `eval` starts a headless game. Use `--headless` to request that mode for another command. An existing session in the selected mode takes precedence. Pass `--timeout 10s` to allow ten seconds per request to connect and receive a complete response. Use `--timewarning 5s` for a progress warning. These flags accept `ms`, `s`, and `m`, and can be set on `launch` as session defaults. Requested settle time is added to both budgets, including when no snapshot is requested. The synchronous `gdli("command")` bridge in eval scripts rejects wait flags before executing the inner command.
 
 ### Run parallel sessions
 

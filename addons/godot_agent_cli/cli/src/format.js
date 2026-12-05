@@ -74,16 +74,18 @@ const UNIVERSAL_FLAGS = `Universal flags (work on any verb):
                     verb's normal output; add --data to show both.
   --mark <name>     save the post-command scene as a checkpoint ('gdli mark' lists them; re-marking
                     the same name overwrites).
-  --ticks <n>       (with --diff/--mark) wait n idle frames before the after-snapshot. default 0
-  --physics <n>     (with --diff/--mark) wait n physics frames instead.
-  --time <s>        (with --diff/--mark) wait s seconds instead.
+  --ticks <n>       wait n idle frames after the command. default 0
+  --physics <n>     wait n physics frames instead.
+  --time <s>        wait s seconds instead.
+                    Choose one wait mode; --diff/--mark capture after the wait.
+                    The synchronous eval gdli() bridge rejects wait flags.
   --ignore <glob>   drop matching scene-relative paths from the diff (one-shot; e.g. Mover, UI/*).
   --data            show the verb's own data even when --diff is present.
   --headless        if nothing's running, spawn a transient HEADLESS instance for this command only
                     (no window) and stop it after. Bare eval does this by default when no instance is up.
   --timeout <dur>   stop waiting after dur (e.g. 500ms, 5s, 2m; bare numbers are seconds).
   --timewarning <dur>  warn after dur while still waiting. Use 0 to disable.
-                    With --diff/--mark, requested settle time is added to both budgets.
+                    Requested settle time is added to both budgets.
   --intent <text>   label the run in local traces (e.g. gdli --intent "Verify the inventory fix" launch).
                     Before the verb is unambiguous. After a project-specific switch, use --intent=text.
   --json            machine-readable single-line output.

@@ -57,8 +57,40 @@ test('evidence cannot be reused between baseline and candidate, and timeouts can
   assert.throws(() => acceptance.verify(frozen,repeated,binding),/both revisions/);
   const timedOut = structuredClone(proof); timedOut.checks[0].candidate.timedOut=true;
   assert.throws(() => acceptance.verify(frozen,timedOut,binding),/completed/);
-  const missing = structuredClone(proof); missing.checks[0].candidate.evidenceIds=[];
-  assert.throws(() => acceptance.verify(frozen,missing,binding),/citations/);
+});
+
+test('completed receipts without trace citations stay eligible for human review only', t => {
+  const {frozen,proof,binding} = fixture(t);
+  for (const phase of ['baseline','candidate']) proof.checks[0][phase].evidenceIds=[];
+  const result = acceptance.verify(frozen,proof,binding);
+  assert.equal(result.checks[0].baseline.outcome,'fail');
+  assert.equal(result.checks[0].candidate.outcome,'pass');
+  assert.equal(result.checks[0].baseline.grounded,false);
+  assert.equal(result.checks[0].candidate.grounded,false);
+  assert.equal(result.grounded,false);
+  assert.equal(acceptance.verify(frozen,result,binding).hash,result.hash);
+  assert.equal(acceptance.automatic(frozen,result,binding),false);
+  const failed = structuredClone(proof); failed.checks[0].candidate.exitCode=1;
+  assert.throws(() => acceptance.verify(frozen,failed,binding),/expectations/);
+  const timedOut = structuredClone(proof); timedOut.checks[0].candidate.timedOut=true;
+  assert.throws(() => acceptance.verify(frozen,timedOut,binding),/completed/);
+  for (const evidenceIds of [undefined,null,'event',[''],[123]]) {
+    const malformed = structuredClone(proof); malformed.checks[0].candidate.evidenceIds=evidenceIds;
+    assert.throws(() => acceptance.verify(frozen,malformed,binding),/citations/);
+  }
+});
+
+test('direct Node assertions can supply completed process receipts for human review', t => {
+  const {root,state,spec,proof,binding} = fixture(t);
+  const frozen = acceptance.freeze(root,{...state,cycle:2},{...spec,kind:'custom',checks:[{
+    ...spec.checks[0],command:{tool:'node',args:['-e','require("node:assert/strict").ok(true)'],timeoutMs:1000},
+  }]});
+  proof.acceptanceHash=frozen.hash;
+  for (const phase of ['baseline','candidate']) proof.checks[0][phase].evidenceIds=[];
+  const result = acceptance.verify(frozen,proof,binding);
+  assert.equal(result.checks[0].candidate.outcome,'pass');
+  assert.equal(result.grounded,false);
+  assert.equal(acceptance.automatic(frozen,result,binding),false);
 });
 
 test('JSON assertions are checked mechanically but unauthenticated JSON stays manual', t => {

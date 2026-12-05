@@ -33,6 +33,7 @@ const instructions = {
     'Use baselineCwd for the baseline comparison and cwd for the candidate. Run each checkout\'s own bundled CLI (node addons/godot_agent_cli/cli/bin/gdli.js) from that checkout, not the observed project\'s CLI. The host records parameters only in these isolated comparison worktrees and freezes both sets of traces.',
     'Respond with {"verdict":"keep","note":"what you tested and observed","evaluation":{"acceptanceHash":"supplied hash","baseRevision":"supplied SHA","candidateRevision":"supplied SHA","checks":[{"id":"contract check ID","baseline":{"outcome":"fail or pass","exitCode":0,"timedOut":false,"evidenceIds":["observed GDLI event IDs"],"rationale":"observed result","output":{}},"candidate":{"outcome":"pass","exitCode":0,"timedOut":false,"evidenceIds":["observed GDLI event IDs"],"rationale":"observed result","output":{}}}]}} or verdict simplify or reject.',
     'Report real output and exact experiment citations. Unavailable or ungrounded evidence must remain a proposal for human review, never fabricated as a passing test. Execute the frozen command and assertions identically on both revisions.',
+    'A completed check that emits no GDLI trace events may use evidenceIds:[] with its real exitCode, timedOut:false, rationale and observed output. Such receipts require human approval and cannot authorize automatic delivery.',
   ].join('\n'),
   judge: [
     'Evaluate the fixed prediction rubric against the supplied frozen post-landing events. The baseline and any static result provide context. Determine whether the expected behavior is visible in these events.',
@@ -44,6 +45,7 @@ instructions.reconcile = instructions.check + '\n' + [
   'This is approval-time integration verification. Git cleanly merged the user-reviewed originalCandidateRevision onto baseRevision; candidateRevision is that exact merge result.',
   'Inspect the original patch and the integration diff. Verify that the reviewed behavior is preserved and that intervening branch changes still work. Run the focused frozen comparisons; do not redesign the patch or edit source, helper files, configuration, or acceptance criteria.',
   'Use each supplied checkout’s bundled CLI. Return keep only with the paired evaluation receipts for these exact revisions. Report conflicts, insufficient evidence, or integration problems explicitly instead of approving.',
+  'The user has already approved delivery of the reviewed patch. Completed paired receipts do not require GDLI trace citations here: use evidenceIds:[] when no trace events exist, report the actual process results and assertions, and do not reject solely for absent citations. Cite any supplied events accurately. Missing executions, timeouts and failed frozen expectations still block delivery.',
 ].join('\n');
 const judgmentSchema = {
   type:'object', additionalProperties:false, required:['outcome','rationale','eventIds'],
