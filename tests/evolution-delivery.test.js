@@ -60,6 +60,26 @@ test('candidate staging tolerates ignored Godot output and excludes runtime file
   repo.release(f.root,work);
 });
 
+test('integration reconstructs the Git merge instead of trusting an amended interrupted checkout', t => {
+  const f=fixture(t), proposal=repo.checkout(f.root,'original',f.base);
+  fs.appendFileSync(path.join(proposal.cwd,'addons/combat/gdli_module.gd'),'# approved patch\n');
+  const original=repo.pinCandidate(f.root,proposal,f.base,'original');
+  repo.release(f.root,proposal);
+  f.git('commit','--allow-empty','-qm','Branch progress');
+  const base=f.git('rev-parse','HEAD'), work=repo.checkout(f.root,'integration',base);
+  const first=repo.mergeCandidate(f.root,work,base,original,'integration').candidate;
+  const expectedTree=repo.git(work.cwd,'rev-parse',first+'^{tree}');
+  fs.appendFileSync(path.join(work.cwd,'addons/combat/gdli_module.gd'),'# unreviewed amendment\n');
+  repo.git(work.cwd,'add','.');
+  repo.git(work.cwd,'commit','--amend','--no-edit');
+  assert.notEqual(repo.git(work.cwd,'rev-parse','HEAD^{tree}'),expectedTree);
+  const retried=repo.mergeCandidate(f.root,work,base,original,'integration').candidate;
+  assert.equal(repo.git(work.cwd,'rev-parse',retried+'^{tree}'),expectedTree);
+  assert.doesNotMatch(fs.readFileSync(path.join(work.cwd,'addons/combat/gdli_module.gd'),'utf8'),/unreviewed amendment/);
+  assert.equal(f.git('rev-parse','HEAD'),base);
+  repo.release(f.root,work);
+});
+
 test('configured automatic scope cannot authorize controller, evidence, dependencies or agent policy edits', t => {
   const f = fixture(t);
   const protectedPaths = ['addons/gdli_evolution/worker.js','addons/gdli_evolution/policy.js',
@@ -135,7 +155,7 @@ test('full candidate diff rejects changes outside a nested installed project', t
   assert.throws(()=>repo.candidateDiff(path.join(f.root,'nested'),base,candidate),/outside the installed project/);
 });
 
-function evolutionFixture(t, {subject = 'addons/combat/gdli_module.gd', checkerHelper = false, checkerBuild = false, plan = false} = {}) {
+function evolutionFixture(t, {subject = 'addons/combat/gdli_module.gd', checkerHelper = false, checkerBuild = false, reconcileMode='keep', attemptLimits, plan = false} = {}) {
   const f = fixture(t);
   const review = require('../addons/godot_agent_cli/cli/src/trace-review');
   const lifecycle = require('../addons/gdli_evolution/lifecycle');
@@ -144,7 +164,7 @@ function evolutionFixture(t, {subject = 'addons/combat/gdli_module.gd', checkerH
   const packet = review.prepare(f.root,[event]);
   const finding = review.record(f.root,{packetId:packet.id,burstIds:[packet.bursts[0].id],claim:'Clarify command behavior'});
   review.finish(f.root,packet.id);
-  const state = lifecycle.open(f.root,finding.id);
+  const state = lifecycle.open(f.root,finding.id,attemptLimits);
   const spec = {kind:'trusted-replay',objective:'The command completes successfully',checks:[{id:'status',template:'exit-code-v1',
     command:{tool:'gdli',args:['status'],timeoutMs:1000},assertion:{exitCode:0},baselineExpected:'fail',candidateExpected:'pass'}]};
   if (!plan) acceptance.freeze(f.root,state,spec);
@@ -155,7 +175,7 @@ function evolutionFixture(t, {subject = 'addons/combat/gdli_module.gd', checkerH
     let response;
     if(job.stage==='acceptance') response={acceptance:${JSON.stringify(spec)}};
     else if(job.stage==='propose') {
-      const file=${JSON.stringify(subject)};
+      const file=job.findingId===${JSON.stringify(finding.id)} ? ${JSON.stringify(subject)} : 'addons/combat/other.gd';
       fs.mkdirSync(path.dirname(file),{recursive:true});
       fs.appendFileSync(file,'# candidate\\n');
       response={disposition:'accept',note:'Clarified behavior',prediction:{verb:'inspect',metric:'errorRate',minSamples:1,maxRate:0}};
@@ -163,6 +183,35 @@ function evolutionFixture(t, {subject = 'addons/combat/gdli_module.gd', checkerH
       ${checkerHelper ? "fs.writeFileSync('helper.js','module.exports=true;');" : ''}
       ${checkerBuild ? "fs.mkdirSync('.godot/mono/temp/bin/Debug',{recursive:true});fs.writeFileSync('.godot/mono/temp/bin/Debug/Game.dll','compiled assembly');" : ''}
       response={verdict:'keep',note:'Compared the frozen candidate'};
+    } else if(job.stage==='reconcile') {
+      const mode=${JSON.stringify(reconcileMode)}, calls=path.join(job.projectRoot,'.gdli/evolution/reconciliation-calls.jsonl');
+      const previous=fs.existsSync(calls)?fs.readFileSync(calls,'utf8').trim().split('\\n').length:0;
+      fs.appendFileSync(calls,JSON.stringify({base:job.baseRevision,candidate:job.candidateRevision})+'\\n');
+      if(mode==='advance' && previous===0) require('node:child_process').execFileSync('git',['commit','--allow-empty','-qm','Progress during verification'],{cwd:job.projectRoot});
+      if(mode==='source-edit') fs.writeFileSync('unexpected-helper.js','module.exports=true;');
+      function receipt(cwd,revision,outcome) {
+        const id=require('node:crypto').randomUUID(),at=new Date().toISOString();
+        const folder=path.join(cwd,'.gdli/traces/events',at.slice(0,10),'experiment',at.slice(11,13));
+        fs.mkdirSync(folder,{recursive:true});
+        fs.writeFileSync(path.join(folder,id+'.json'),JSON.stringify({id,at,durationMs:1,source:'experiment',reviewActivity:true,
+          projectRevision:revision,command:'gdli status',verb:'status',target:'both',stage:'dispatch',outcome,harness:'human'}));
+        return {exitCode:outcome==='error'?1:0,timedOut:false,evidenceIds:[id],rationale:'Mock runner compared the exact revision'};
+      }
+      const baseline=receipt(job.baselineCwd,job.baseRevision,'error'),candidate=receipt(job.cwd,job.candidateRevision,'ok');
+      response={verdict:mode==='reject'?'reject':'keep',note:'Verified the clean integration and preserved the earlier change',evaluation:{
+        acceptanceHash:job.acceptance.hash,baseRevision:job.baseRevision,candidateRevision:job.candidateRevision,
+        checks:[{id:'status',baseline,candidate}]}};
+      if(mode==='bad-proof') response.evaluation.candidateRevision='f'.repeat(40);
+      if(mode==='unknown-citation') baseline.evidenceIds=['not-an-observed-call'];
+      if(mode==='policy-change') {
+        const file=path.join(job.projectRoot,'.gdli/evolution/config.json'),config=JSON.parse(fs.readFileSync(file,'utf8'));
+        fs.writeFileSync(file,JSON.stringify({...config,delivery:{mode:'review'}}));
+      }
+      if(mode==='wait') {
+        fs.writeFileSync(path.join(job.projectRoot,'.gdli/evolution/reconciliation-ready'),'ready');
+        setInterval(()=>{},1000);
+        return;
+      }
     } else throw Error('Unexpected stage '+job.stage);
     console.log(JSON.stringify(response));
   `);
@@ -257,19 +306,146 @@ test('explicit rejection leaves the proposal preserved and project branch unchan
   assert.ok(f.git('show-ref').includes(attempt.candidateRevision));
 });
 
-test('branch advancement refreshes a pending proposal without losing its commit or frozen criteria', async t => {
+test('branch advancement preserves the reviewed proposal until approval reconciles and verifies it', async t => {
   const f=evolutionFixture(t);
   await f.worker.tick(f.root);
   const checked=await f.worker.tick(f.root),attempt=checked.state.attempts.at(-1);
   f.git('commit','--allow-empty','-qm','Ordinary developer progress');
   const refreshed=await f.worker.tick(f.root);
-  assert.equal(refreshed.job,'rebase');
-  assert.equal(refreshed.state.status,'open');
+  assert.equal(refreshed.job,'awaiting-approval');
+  assert.equal(refreshed.state.status,'awaiting-approval');
   assert.equal(f.acceptance.load(f.root,refreshed.state).hash,attempt.acceptance.hash);
   assert.ok(f.git('show-ref').includes(attempt.candidateRevision));
-  const proposal=await f.worker.tick(f.root);
-  assert.equal(proposal.job,'propose');
-  assert.equal(proposal.state.attempts.at(-1).baseRevision,f.git('rev-parse','HEAD'));
+  const base=f.git('rev-parse','HEAD');
+  const note='x'.repeat(8000);
+  const delivered=await f.worker.approve(f.root,f.id,{revision:checked.state.revision,candidate:attempt.candidateRevision,note});
+  assert.equal(delivered.job,'land');
+  assert.equal(delivered.reconciled,true);
+  const integrated=delivered.state.attempts.at(-1);
+  assert.equal(integrated.baseRevision,base);
+  assert.equal(integrated.reconciliation.candidateRevision,attempt.candidateRevision);
+  assert.equal(delivered.state.attempts[0].candidateRevision,attempt.candidateRevision);
+  assert.equal(integrated.reconciliation.reviewNote,note);
+  assert.equal(integrated.approval.note,note);
+  assert.equal(integrated.evaluation.candidateRevision,integrated.candidateRevision);
+  assert.equal(integrated.approval.candidateRevision,integrated.candidateRevision);
+});
+
+test('two proposals from the same base can be approved together and deliver only after integration verification', async t => {
+  const f=evolutionFixture(t), review=require('../addons/godot_agent_cli/cli/src/trace-review');
+  await f.worker.tick(f.root);
+  const first=(await f.worker.tick(f.root)).state, firstAttempt=first.attempts.at(-1);
+  const source=review.finding(f.root,f.id);
+  const other=review.record(f.root,{packetId:source.packetId,burstIds:source.burstIds,claim:'A separate command improvement'});
+  const secondState=f.lifecycle.open(f.root,other.id);
+  f.acceptance.freeze(f.root,secondState,f.spec);
+  await f.worker.tick(f.root);
+  const second=(await f.worker.tick(f.root)).state, secondAttempt=second.attempts.at(-1);
+  assert.equal(secondAttempt.baseRevision,firstAttempt.baseRevision);
+  const delivered=await Promise.all([
+    f.worker.approve(f.root,first.id,{revision:first.revision,candidate:firstAttempt.candidateRevision,note:'Reviewed first change'}),
+    f.worker.approve(f.root,second.id,{revision:second.revision,candidate:secondAttempt.candidateRevision,note:'Reviewed second change'}),
+  ]);
+  assert.deepEqual(delivered.map(result=>result.job),['land','land']);
+  assert.equal(delivered[1].reconciled,true);
+  assert.match(fs.readFileSync(path.join(f.root,'addons/combat/gdli_module.gd'),'utf8'),/candidate/);
+  assert.match(fs.readFileSync(path.join(f.root,'addons/combat/other.gd'),'utf8'),/candidate/);
+  const integrated=delivered[1].state.attempts.at(-1);
+  assert.equal(integrated.baseRevision,firstAttempt.candidateRevision);
+  assert.equal(integrated.reconciliation.candidateRevision,secondAttempt.candidateRevision);
+  assert.equal(integrated.approval.candidateRevision,f.git('rev-parse','HEAD'));
+  assert.equal(fs.readFileSync(path.join(f.root,'.gdli/evolution/reconciliation-calls.jsonl'),'utf8').trim().split('\n').length,1);
+});
+
+test('Git conflicts keep the original proposal pending without running an agent or changing the project', async t => {
+  const f=evolutionFixture(t);
+  await f.worker.tick(f.root);
+  const state=(await f.worker.tick(f.root)).state, attempt=state.attempts.at(-1);
+  f.write('addons/combat/gdli_module.gd','# conflicting developer change\n');
+  const head=f.commit();
+  const result=await f.worker.approve(f.root,f.id,{revision:state.revision,candidate:attempt.candidateRevision,note:'Review'});
+  assert.equal(result.job,'reconciliation-blocked');
+  assert.match(result.reason,/Conflicting files: addons\/combat\/gdli_module.gd/);
+  assert.equal(result.state.status,'awaiting-approval');
+  assert.equal(result.state.attempts.length,1);
+  assert.equal(f.git('rev-parse','HEAD'),head);
+  assert.equal(fs.existsSync(path.join(f.root,'.gdli/evolution/reconciliation-calls.jsonl')),false);
+});
+
+for (const mode of ['reject','bad-proof','source-edit','unknown-citation']) test('integration verification '+mode+' cannot authorize delivery', async t => {
+  const f=evolutionFixture(t,{reconcileMode:mode});
+  await f.worker.tick(f.root);
+  const state=(await f.worker.tick(f.root)).state, attempt=state.attempts.at(-1);
+  f.git('commit','--allow-empty','-qm','Advance branch');
+  const head=f.git('rev-parse','HEAD');
+  const result=await f.worker.approve(f.root,f.id,{revision:state.revision,candidate:attempt.candidateRevision,note:'Review'});
+  assert.equal(result.job,'reconciliation-blocked');
+  assert.equal(result.state.status,'awaiting-approval');
+  assert.equal(result.state.attempts.length,1);
+  assert.equal(result.state.attempts[0].candidateRevision,attempt.candidateRevision);
+  assert.equal(f.git('rev-parse','HEAD'),head);
+  assert.ok(result.state.attempts[0].integration.note);
+});
+
+test('a policy change during integration cannot inherit the earlier approval', async t => {
+  const f=evolutionFixture(t,{reconcileMode:'policy-change'});
+  await f.worker.tick(f.root);
+  const state=(await f.worker.tick(f.root)).state, attempt=state.attempts.at(-1);
+  f.git('commit','--allow-empty','-qm','Branch progress');
+  const head=f.git('rev-parse','HEAD');
+  await assert.rejects(f.worker.approve(f.root,f.id,{revision:state.revision,candidate:attempt.candidateRevision,note:'Review'}),/policy changed during integration/);
+  assert.equal(f.git('rev-parse','HEAD'),head);
+  assert.equal(f.lifecycle.get(f.root,f.id).revision,state.revision);
+});
+
+test('integration variants preserve candidate allowances and approved delivery recovers after ordinary branch progress', async t => {
+  const f=evolutionFixture(t,{attemptLimits:{maxAttempts:2,maxTotalAttempts:2}});
+  await f.worker.tick(f.root);
+  const state=(await f.worker.tick(f.root)).state, attempt=state.attempts.at(-1);
+  f.write('developer-note.txt','An ordinary project change\n');
+  const waiting=await f.worker.approve(f.root,f.id,{revision:state.revision,candidate:attempt.candidateRevision,note:'Reviewed before the developer commit'});
+  assert.equal(waiting.job,'waiting');
+  assert.equal(f.lifecycle.get(f.root,f.id).status,'approved');
+  f.commit();
+  const delivered=await f.worker.tick(f.root);
+  assert.equal(delivered.job,'land');
+  assert.equal(delivered.reconciled,true);
+  assert.match(fs.readFileSync(path.join(f.root,'developer-note.txt'),'utf8'),/ordinary project change/);
+  assert.equal(delivered.state.attempts.length,2);
+  const corrected=f.lifecycle.apply(f.root,f.id,delivered.state.revision,{kind:'correction',note:'An explicit follow-up'});
+  assert.equal(corrected.status,'open','Reconciliation did not consume the second candidate allowance');
+});
+
+test('approval automatically verifies again if the branch advances while the integration agent runs', async t => {
+  const f=evolutionFixture(t,{reconcileMode:'advance'});
+  await f.worker.tick(f.root);
+  const state=(await f.worker.tick(f.root)).state, attempt=state.attempts.at(-1);
+  f.git('commit','--allow-empty','-qm','Advance before approval');
+  const result=await f.worker.approve(f.root,f.id,{revision:state.revision,candidate:attempt.candidateRevision,note:'Review'});
+  assert.equal(result.job,'land');
+  const calls=fs.readFileSync(path.join(f.root,'.gdli/evolution/reconciliation-calls.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  assert.equal(calls.length,2);
+  assert.notEqual(calls[0].base,calls[1].base);
+  assert.equal(result.state.attempts.at(-1).baseRevision,calls[1].base);
+});
+
+test('stop cancels approval-time verification and cannot authorize its reconciled candidate', async t => {
+  const f=evolutionFixture(t,{reconcileMode:'wait'}), controls=require('../addons/gdli_evolution/controls');
+  await f.worker.tick(f.root);
+  const state=(await f.worker.tick(f.root)).state, attempt=state.attempts.at(-1);
+  f.git('commit','--allow-empty','-qm','Advance branch');
+  const head=f.git('rev-parse','HEAD');
+  const pending=f.worker.approve(f.root,f.id,{revision:state.revision,candidate:attempt.candidateRevision,note:'Review'});
+  const cancelled=assert.rejects(pending,error=>error.code==='EVOLUTION_CANCELLED');
+  const marker=path.join(f.root,'.gdli/evolution/reconciliation-ready');
+  for(let i=0;i<400&&!fs.existsSync(marker);i++) await new Promise(resolve=>setTimeout(resolve,20));
+  assert.ok(fs.existsSync(marker));
+  await controls.stop(f.root);
+  await cancelled;
+  const latest=f.lifecycle.get(f.root,f.id);
+  assert.equal(latest.status,'awaiting-approval');
+  assert.equal(latest.revision,state.revision);
+  assert.equal(f.git('rev-parse','HEAD'),head);
 });
 
 test('reject remains available after branch/policy changes and while delivery is paused', async t => {

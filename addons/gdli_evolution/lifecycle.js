@@ -51,8 +51,9 @@ function append(root, id, revision, entry) {
 
 function stale() { return Object.assign(new Error('Stale finding revision. Reload the finding and retry.'), {code:'STALE_REVISION'}); }
 function retryStatus(state) {
-  return state.attempts.length >= state.maxTotalAttempts ||
-    state.attempts.filter(a => a.cycle === state.cycle).length >= state.maxAttempts ? 'escalated' : 'open';
+  const proposals=state.attempts.filter(a => !a.reconciliation);
+  return proposals.length >= state.maxTotalAttempts ||
+    proposals.filter(a => a.cycle === state.cycle).length >= state.maxAttempts ? 'escalated' : 'open';
 }
 
 function recordVerification(state, attempt, result) {
@@ -116,6 +117,8 @@ function replay(entries) {
     const attempt = state.attempts.at(-1);
     switch (e.kind) {
       case 'propose':
+      case 'reconciled-proposal':
+        if (e.kind === 'reconciled-proposal') state.attempts.at(-1).status='superseded';
         seen.clear();
         prior.clear();
         window = undefined;
@@ -124,9 +127,13 @@ function replay(entries) {
           ...(e.experiment && {proposalExperiment:e.experiment}),
           ...(e.acceptance && {acceptance:e.acceptance}),
           ...(e.delivery && {delivery:e.delivery}),
+          ...(e.reconciliation && {reconciliation:e.reconciliation}),
           prediction:e.prediction, baseline:e.baseline, note:e.note, proposedAt:e.at, verifications:[]});
         state.status = 'proposed';
         delete state.progress;
+        break;
+      case 'reconciliation-blocked':
+        attempt.integration={at:e.at,note:e.note,...(e.experiment && {experiment:e.experiment})};
         break;
       case 'verdict':
         attempt.verdict = e.verdict;
@@ -376,6 +383,19 @@ function change(root, state, action) {
   }
   const note = text(action.note);
   switch (action.kind) {
+    case 'reconciled-proposal': {
+      expectStatus(state,['awaiting-approval']);
+      const previous=state.attempts.at(-1);
+      const binding=boundAction(previous,action);
+      const proposed=change(root,{...state,status:'open'},{...action,kind:'propose',
+        baseRevision:action.newBaseRevision,candidateRevision:action.newCandidateRevision,
+        prediction:previous.prediction,acceptance:previous.acceptance});
+      return {...proposed,kind:'reconciled-proposal',reconciliation:{...binding,
+        originalAttempt:previous.number,reviewNote:text(action.reviewNote,'original approval note')}};
+    }
+    case 'reconciliation-blocked':
+      expectStatus(state,['awaiting-approval']);
+      return {kind:'reconciliation-blocked',note,...experiment(root,action.experiment)};
     case 'propose': {
       expectStatus(state, ['open']);
       const baseRevision = fullRevision(action.baseRevision);
@@ -434,7 +454,7 @@ function change(root, state, action) {
       return {kind:'operational-retry',note};
     case 'reopen':
       expectStatus(state, ['deferred','rejected','rejected-delivery','merged','escalated','satisfied','target-met','drifted','evaluation-error']);
-      return {kind:'reopen', note, ...(state.attempts.length >= state.maxTotalAttempts && {maxTotalAttempts:state.maxTotalAttempts + state.maxAttempts})};
+      return {kind:'reopen', note, ...(state.attempts.filter(a=>!a.reconciliation).length >= state.maxTotalAttempts && {maxTotalAttempts:state.maxTotalAttempts + state.maxAttempts})};
     case 'correction': return {kind:'correction', note};
     default: throw new Error('Unknown evolution action ' + action.kind);
   }

@@ -140,6 +140,15 @@ select { cursor: pointer; }
 .evolution-card form { margin-top: 1rem; }
 .evolution-card form label { display: grid; gap: .3rem; }
 .evolution-card form input { width: min(100%, 46rem); }
+.evolution-approval-summary { margin: 1rem 0; border: 1px solid var(--line); border-radius: .4rem; }
+.evolution-approval-summary > div { display: grid; grid-template-columns: 10rem minmax(0,1fr); gap: .8rem; padding: .7rem .8rem; }
+.evolution-approval-summary > div + div { border-top: 1px solid var(--line); }
+.evolution-approval-summary dt { font-weight: 600; }
+.evolution-approval-summary dd { margin: 0; }
+.evolution-approval-summary p { margin: 0; }
+.evolution-approval-summary p + p { margin-top: .3rem; }
+.evolution-proposal-notes { margin-block: .8rem; }
+@media (max-width: 600px) { .evolution-approval-summary > div { grid-template-columns: 1fr; gap: .3rem; } }
 .evolution-actions { display: flex; flex-wrap: wrap; gap: .6rem; }
 .evolution-state { background: var(--raised); color: var(--ink); }
 .evolution-state[data-state="awaiting-approval"], .evolution-state[data-state="suspected-regression"], .evolution-state[data-state="drifted"] { border: 1px solid var(--accent); }

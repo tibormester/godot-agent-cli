@@ -38,6 +38,11 @@ const instructions = {
     'Return {"outcome":"pass"|"fail"|"insufficient","rationale":"brief evidence-based explanation","eventIds":["observed event ID"]}. Cite supporting post-landing event IDs for pass or fail. If these traces cannot distinguish success from failure, choose insufficient and explain what observation is missing.',
   ].join('\n'),
 };
+instructions.reconcile = instructions.check + '\n' + [
+  'This is approval-time integration verification. Git cleanly merged the user-reviewed originalCandidateRevision onto baseRevision; candidateRevision is that exact merge result.',
+  'Inspect the original patch and the integration diff. Verify that the reviewed behavior is preserved and that intervening branch changes still work. Run the focused frozen comparisons; do not redesign the patch or edit source, helper files, configuration, or acceptance criteria.',
+  'Use each supplied checkout’s bundled CLI. Return keep only with the paired evaluation receipts for these exact revisions. Report conflicts, insufficient evidence, or integration problems explicitly instead of approving.',
+].join('\n');
 const judgmentSchema = {
   type:'object', additionalProperties:false, required:['outcome','rationale','eventIds'],
   properties:{outcome:{type:'string',enum:['pass','fail','insufficient']}, rationale:{type:'string'},
@@ -63,7 +68,7 @@ async function evaluate(job, runner, jobDir, context = {}) {
     writeJSON(schema, judgmentSchema);
     args.push('--skip-git-repo-check', '--ephemeral', '--output-schema', schema);
   }
-  if (!runner && job.stage === 'check' && job.baselineCwd) args.push('--add-dir', job.baselineCwd);
+  if (!runner && ['check','reconcile'].includes(job.stage) && job.baselineCwd) args.push('--add-dir', job.baselineCwd);
   if (!runner) args.push('-');
   const input = runner ? JSON.stringify({...job, instructions:instructions[job.stage]}) : [
     instructions[job.stage],

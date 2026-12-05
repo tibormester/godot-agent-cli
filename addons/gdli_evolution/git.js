@@ -119,4 +119,28 @@ function release(root, work) {
   git(root, 'worktree', 'remove', '--force', target);
 }
 
-module.exports = {git, head, branch, isAncestor, projectChanges, candidateDiff, checkerChanges, checkerBuildOutputs, checkout, pinCandidate, release};
+function mergeCandidate(root, work, base, original, name) {
+  if (!isAncestor(root,base,head(root))) throw new Error('Cannot reconcile rewritten project history');
+  // An interrupted reviewer may have edited or amended this disposable tree.
+  // Recreate Git's merge from its pinned inputs rather than trusting that tree.
+  // Untracked evidence is retained; unexpected helpers still fail verification.
+  run(work.cwd,['merge','--abort']);
+  git(work.cwd,'reset','--hard',base);
+  const result=run(work.cwd,['merge','--no-commit','--no-ff','--no-edit',original]);
+  if (result.status !== 0) {
+    const conflicts=git(work.cwd,'diff','--name-only','--diff-filter=U','-z').split('\0').filter(Boolean);
+    run(work.cwd,['merge','--abort']);
+    if (conflicts.length) return {conflicts};
+    throw new Error(result.error?.message || result.stderr.trim() || 'Git could not prepare the integration');
+  }
+  if (git(work.cwd,'write-tree') === git(work.cwd,'rev-parse',base+'^{tree}')) {
+    run(work.cwd,['merge','--abort']);
+    return {alreadyApplied:true};
+  }
+  git(work.cwd,'-c','user.name=GDLI Evolution','-c','user.email=gdli@localhost','commit','-m','Reconcile GDLI proposal '+name);
+  const candidate=head(work.cwd);
+  git(root,'update-ref','refs/gdli-evolution/'+name,candidate);
+  return {candidate};
+}
+
+module.exports = {git, head, branch, isAncestor, projectChanges, candidateDiff, checkerChanges, checkerBuildOutputs, checkout, pinCandidate, release, mergeCandidate};

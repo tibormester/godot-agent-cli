@@ -10,6 +10,7 @@ const PACKET = /^E-[a-f0-9-]{36}$/;
 const stages = {
   investigate:'Reviewing evidence and generating findings', acceptance:'Defining acceptance checks',
   propose:'Generating a proposal', check:'Checking a proposal', judge:'Evaluating a delivered change',
+  reconcile:'Verifying proposal integration',
 };
 const states = {
   open:'Queued for acceptance checks', proposed:'Queued for independent review', approved:'Ready for delivery',
@@ -105,6 +106,8 @@ function readProgress(root, findings = []) {
     const retry = result.retries.find(job => job.findingId === state.id && job.blocked) ||
       result.retries.find(job => job.findingId === state.id && Date.parse(job.retryAt) > Date.now());
     let label = states[state.status] || state.status || 'Unknown';
+    const integration=state.attempts?.at(-1)?.integration;
+    if (integration && state.status === 'awaiting-approval') label='Integration needs review';
     if (state.status === 'open' && Number.isSafeInteger(state.cycle)) {
       safely('Acceptance checks', () => {
         if (fs.existsSync(path.join(dir, 'acceptance', state.id, String(state.cycle).padStart(8,'0') + '.json'))) label = 'Queued for proposal';
@@ -113,7 +116,7 @@ function readProgress(root, findings = []) {
     result.findings.push({id:state.id, packetId:state.packetId, claim:state.claim, status:state.status,
       label:active?.label || (retry ? retry.blocked ? 'Needs attention' : 'Waiting to retry' : label), active, retry,
       attempts:state.attempts?.length || 0, progress:state.progress,
-      decision:state.decision, mergeInto:state.mergeInto, decisionHistory:state.decisionHistory || []});
+      decision:state.decision, mergeInto:state.mergeInto, decisionHistory:state.decisionHistory || [],integration});
   }
   result.active.sort((a,b) => a.at.localeCompare(b.at));
   return result;

@@ -49,7 +49,7 @@ function createProgress(root, view) {
   }
   function decisionHistory(f) {
     if (!f?.decisionHistory.length) return '';
-    const labels = {decision:'Decision', propose:'Proposal', verdict:'Independent check', approve:'Delivery approved',
+    const labels = {decision:'Decision', propose:'Proposal', 'reconciled-proposal':'Integrated proposal', 'reconciliation-blocked':'Integration needs review', verdict:'Independent check', approve:'Delivery approved',
       'reject-delivery':'Delivery rejected', reopen:'Reopened', correction:'Correction'};
     return `<details><summary>Evolution decision history · ${f.decisionHistory.length}</summary>
       <p class="meta">Recorded notes from Evolution’s journal, newest first.</p>
@@ -138,6 +138,7 @@ function createProgress(root, view) {
       f.active ? 'An evaluator is currently working on this finding.' : f.retry?.reason ||
       notes[f.status] || 'Its next step follows the project’s automatic schedule.';
     return live('finding-detail:' + id, `<div class="section-head"><h2>Evolution progress</h2>${badge(status, Boolean(f?.active))}</div><p>${esc(note)}</p>
+      ${f?.integration ? `<p class="error">Integration needs attention: ${esc(f.integration.note)}</p>${decisionEvidence(f.integration)}` : ''}
       <div id="evolution-decision">${decisionNote(f)}${f && ['deferred','rejected','merged'].includes(f.status) && !f.decision ? '<p class="meta">No Evolution decision note is available. Check the trace revision history below for an earlier decision.</p>' : ''}${decisionHistory(f)}</div>
       ${f?.status === 'deferred' ? '<p class="meta">Deferred findings are not automatically retried. Reopening a finding records a new review cycle; it does not approve or deliver a patch.</p>' : ''}
       ${f?.active ? `<p class="meta">Started ${stamp(f.active.at)}</p>` : ''}

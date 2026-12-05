@@ -74,6 +74,60 @@ test('Evolution cards show exact approval bindings, safe text and all delivery o
   assert.ok(html.includes('title="View the exact local candidate diff"><code>' + candidate + '</code></a>'));
 });
 
+test('approval summaries explain the finding, comparison, scope and local delivery with full recorded notes available', t => {
+  const root=project(t), id='F-'+randomUUID(), packetId='E-'+randomUUID();
+  const checks=['defect-a','defect-b','preserve'];
+  const attempt={number:1,baseRevision:base,candidateRevision:candidate,branch:'refs/heads/main',verdict:'keep',
+    note:'Use proper modifier ownership. Preserve the existing tap behavior. Additional implementation detail <unsafe>.',
+    reviewNote:'Replayed all comparisons. A diagnostic warning remains <script>alert(1)</script>.',
+    reviewExperiment:{packetId},
+    acceptance:{hash:'c'.repeat(64),objective:'Make held modifiers behave correctly. Preserve ordinary taps. Full acceptance and historical limitations remain recorded.',checks:checks.map(id=>({id}))},
+    evaluation:{baseRevision:base,candidateRevision:candidate,acceptanceHash:'c'.repeat(64),grounded:false,
+      checks:checks.map((id,i)=>({id,baseline:{outcome:i<2?'fail':'pass',timedOut:false},candidate:{outcome:'pass',timedOut:false}}))},
+    delivery:{files:[{path:'addons/godot_agent_cli/modules/input_mod.gd'}],reasons:['Needs human review']}};
+  const state={id,revision:4,claim:'Held modifiers set <flags> without pressing keys. Gameplay cannot poll them. The original evidence has additional detail.',attempts:[attempt]};
+  const render=()=>evolution.evolutionPage(root,{installed:true,warnings:[],findings:[state],pending:[{state,attempt}],changes:[]}).body;
+  const html=render(), summary=html.match(/<dl class="evolution-approval-summary"[\s\S]*?<\/dl>/)[0];
+  for(const label of ['The finding','What we determined','What will change','If you approve']) assert.ok(summary.includes(label));
+  assert.match(summary,/Held modifiers set &lt;flags&gt;/);
+  assert.match(summary,/3 of 3 candidate checks passed; 2 reproduced baseline failures were resolved/);
+  assert.match(summary,/Reviewer-reported results; some evidence requires manual review/);
+  assert.match(summary,/Make held modifiers behave correctly\. Preserve ordinary taps\./);
+  assert.doesNotMatch(summary,/historical limitations/);
+  assert.match(summary,/1 file in this candidate/);
+  assert.match(summary,/input_mod\.gd/);
+  assert.match(summary,/local delivery to <strong>main<\/strong>/);
+  assert.match(summary,/Delivery waits if the checkout has local changes/);
+  assert.ok(html.includes('data-candidate="'+candidate+'"'));
+  assert.ok(html.includes('Review experiment evidence'));
+  assert.ok(html.includes('/packet?id='+packetId));
+  assert.match(html,/Full proposal and review notes/);
+  assert.match(html,/diagnostic warning remains &lt;script&gt;/);
+  assert.match(html,/Full acceptance and historical limitations remain recorded/);
+  assert.doesNotMatch(html,/<script>alert/);
+  attempt.evaluation.grounded=true;
+  assert.match(render(),/Results verified against captured experiment calls/);
+  attempt.evaluation.candidateRevision='d'.repeat(40);
+  assert.match(render(),/No complete comparison is recorded for this exact candidate/);
+  assert.doesNotMatch(render(),/3 of 3 candidate checks passed/);
+});
+
+test('approval summaries handle legacy records, malformed comparisons and timeouts without inventing successful validation', t => {
+  const root=project(t), state={id:'F-'+randomUUID(),revision:1,claim:'Legacy finding',attempts:[]};
+  const attempt={number:1,baseRevision:base,candidateRevision:candidate};
+  const render=()=>evolution.evolutionPage(root,{installed:true,warnings:[],findings:[state],pending:[{state,attempt}],changes:[]}).body;
+  assert.match(render(),/No change description was recorded/);
+  assert.match(render(),/No independent verdict was recorded/);
+  assert.match(render(),/File scope is unavailable/);
+  attempt.acceptance={hash:'e'.repeat(64),checks:[{id:'one'}]};
+  attempt.evaluation={baseRevision:base,candidateRevision:candidate,acceptanceHash:'e'.repeat(64),
+    checks:[{id:'one',baseline:{outcome:'fail',timedOut:true},candidate:{outcome:'pass',timedOut:true}}]};
+  assert.match(render(),/0 of 1 candidate checks passed/);
+  assert.doesNotMatch(render(),/failure was resolved/);
+  attempt.evaluation.checks=[null];
+  assert.match(render(),/No complete comparison is recorded/);
+});
+
 test('dashboard remains usable without Evolution, rejects cross-origin approvals and serves its review assets', async t => {
   const root = project(t);
   const {url, close} = await startDashboard(root, {port:0});

@@ -46,7 +46,7 @@ function readEvolutionHistory(root) {
       // Evolution has its own journal, separate from the original trace review.
       // Keep its recorded explanations available even after a finding reopens.
       state.decisionHistory = history.filter(entry =>
-        ['decision','propose','verdict','approve','reject-delivery','reopen','correction'].includes(entry.kind))
+        ['decision','propose','reconciled-proposal','reconciliation-blocked','verdict','approve','reject-delivery','reopen','correction'].includes(entry.kind))
         .map(({kind, disposition, verdict, at, note, mergeInto, experiment}) =>
           ({kind, disposition, verdict, at, note, mergeInto, experiment}));
       view.findings.push(state);
@@ -106,7 +106,7 @@ function commit(revision, base, localDiff) {
 function command(text) { return `<pre class="evolution-command"><code>${esc(text)}</code></pre>`; }
 function section(title, body) { return `<section class="panel evolution-section"><div class="section-head"><h2>${esc(title)}</h2></div>${body}</section>`; }
 function badge(status) { return `<span class="badge evolution-state" data-state="${esc(status)}">${esc(label(status))}</span>`; }
-function findingLink(state) { return `<a href="${esc(url('/finding', {id:state.id}))}">${esc(state.claim || state.id)}</a>`; }
+function findingLink(state, text = state.claim || state.id) { return `<a href="${esc(url('/finding', {id:state.id}))}">${esc(text)}</a>`; }
 function diffLink(state, attempt) { return `<a href="${esc(url('/evolution/diff', {id:state.id, attempt:attempt.number}))}">Review exact diff</a>`; }
 
 function pendingNotice(view) {
@@ -120,19 +120,74 @@ function filesSummary(attempt) {
   return `<details><summary>${files.length} changed ${files.length === 1 ? 'file' : 'files'}</summary><ul>${files.map(file => `<li><code>${esc(typeof file === 'string' ? file : file.path || file.file || 'Unknown path')}</code></li>`).join('')}</ul></details>`;
 }
 
+function concise(value, limit = 300, sentences) {
+  let text = typeof value === 'string' ? value.trim().replace(/\s+/g,' ') : '';
+  if (sentences) text = (text.match(/.+?(?:[.!?](?=\s|$)|$)/g) || [text]).slice(0,sentences).map(s=>s.trim()).join(' ');
+  if (text.length <= limit) return text;
+  const cut = text.lastIndexOf(' ',limit - 1);
+  return text.slice(0,cut > limit / 2 ? cut : limit - 1).trimEnd() + '…';
+}
+
+function comparisonSummary(attempt) {
+  const proof = attempt.evaluation, contract = attempt.acceptance;
+  const checks = proof?.checks;
+  const bound = proof && contract && proof.baseRevision === attempt.baseRevision && proof.candidateRevision === attempt.candidateRevision &&
+    proof.acceptanceHash === contract.hash && Array.isArray(checks) && checks.length > 0 &&
+    Array.isArray(contract.checks) && checks.length === contract.checks.length &&
+    checks.every(c=>c && typeof c.id === 'string') && new Set(checks.map(c=>c.id)).size === checks.length &&
+    checks.every(c=>contract.checks.some(expected=>expected?.id === c.id) &&
+      ['pass','fail','insufficient'].includes(c.baseline?.outcome) && ['pass','fail','insufficient'].includes(c.candidate?.outcome));
+  if (!bound) return '<p>No complete comparison is recorded for this exact candidate. Review the checker’s notes and evidence before approving.</p>';
+  const passed = checks.filter(c=>c.candidate.outcome === 'pass' && !c.candidate.timedOut).length;
+  const reproduced = checks.filter(c=>c.baseline.outcome === 'fail' && !c.baseline.timedOut && c.candidate.outcome === 'pass' && !c.candidate.timedOut).length;
+  return `<p>${passed} of ${checks.length} candidate checks passed${reproduced ? `; ${reproduced} reproduced baseline ${reproduced === 1 ? 'failure was' : 'failures were'} resolved` : ''}.</p>
+    <p class="meta">${proof.grounded === true ? 'Results verified against captured experiment calls.' : 'Reviewer-reported results; some evidence requires manual review.'}</p>`;
+}
+
+function approvalSummary(state, attempt) {
+  const goal = concise(attempt.acceptance?.objective,360,2);
+  const change = goal || concise(attempt.note,360,2) || 'No change description was recorded. Inspect the exact diff before approving.';
+  const branch = typeof attempt.branch === 'string' && attempt.branch.startsWith('refs/heads/') ? attempt.branch.slice(11) : null;
+  const files = Array.isArray(attempt.delivery?.files) ? attempt.delivery.files : [];
+  const scope = files.length ? `${files.length} ${files.length === 1 ? 'file' : 'files'} in this candidate` : 'File scope is unavailable; inspect the exact diff';
+  const review = {keep:'The independent reviewer recommends keeping this change.', simplify:'The independent reviewer requested changes.',
+    reject:'The independent reviewer rejected this change.'}[attempt.verdict] || 'No independent verdict was recorded.';
+  const paths = files.map(file=>typeof file === 'string' ? file : file?.path || file?.file).filter(file=>typeof file === 'string');
+  const names = paths.slice(0,3).map(file=>`<code title="${esc(file)}">${esc(path.posix.basename(file))}</code>`).join(', ');
+  return `<dl class="evolution-approval-summary" aria-label="Approval summary">
+    <div><dt>The finding</dt><dd><p>${esc(concise(state.claim,300,2) || 'Open the finding to inspect its original claim.')}</p></dd></div>
+    <div><dt>What we determined</dt><dd>${comparisonSummary(attempt)}<p class="meta">${esc(review)}</p></dd></div>
+    <div><dt>What will change</dt><dd><p>${esc(change)}</p><p class="meta">${esc(scope)}${names ? ': ' + names + (paths.length > 3 ? ` + ${paths.length - 3} more` : '') : ''} · ${diffLink(state,attempt)}</p></dd></div>
+    <div><dt>If you approve</dt><dd><p>Authorize this exact candidate for local delivery${branch ? ` to <strong>${esc(branch)}</strong>` : ''}. The host applies it when its branch and clean checkout still match, then monitors later development use.</p>
+      <p class="meta">Delivery waits if the checkout has local changes. If this branch advanced, Git first merges the reviewed change in isolation and an agent verifies it before delivery. Conflicts or failed verification stay pending for review. A different branch or changed policy requires a fresh review.</p></dd></div>
+  </dl>`;
+}
+
+function proposalNotes(attempt) {
+  const parts = [['Proposal',attempt.note],['Independent review',attempt.reviewNote],['Full acceptance goal',attempt.acceptance?.objective]];
+  return `<details class="evolution-proposal-notes"><summary>Full proposal and review notes</summary>${parts.map(([name,note])=>
+    `<h4>${name}</h4><p class="review-text">${esc(note || 'No note was recorded.')}</p>`).join('')}
+    ${[['Proposal experiment evidence',attempt.proposalExperiment?.packetId],['Review experiment evidence',attempt.reviewExperiment?.packetId]]
+      .filter(([,id],i,rows)=>/^E-[a-f0-9-]{36}$/.test(id || '') && rows.findIndex(row=>row[1] === id) === i)
+      .map(([label,id])=>`<p><a href="${esc(url('/packet',{id}))}">${label}</a></p>`).join('')}</details>`;
+}
+
 function proposal({state, attempt}, base) {
   const reasons = Array.isArray(attempt.delivery?.reasons) ? attempt.delivery.reasons : [];
   const valid = ID.test(state.id) && SHA.test(attempt.baseRevision || '') && SHA.test(attempt.candidateRevision || '') && Number.isSafeInteger(state.revision);
   const review = `git diff ${attempt.baseRevision} ${attempt.candidateRevision} --`;
   const approve = `gdli-evolve approve ${state.id} --revision ${state.revision} --candidate ${attempt.candidateRevision} --note "Reviewed this exact change"`;
-  return `<article class="evolution-card" id="${esc(state.id)}"><h3>${findingLink(state)}</h3>${badge('awaiting-approval')}
+  return `<article class="evolution-card" id="${esc(state.id)}"><h3>${findingLink(state,concise(state.claim,100))}</h3>${badge('awaiting-approval')}
+    ${approvalSummary(state,attempt)}
+    ${attempt.integration ? `<p class="error">Integration needs attention: ${esc(attempt.integration.note)}</p>` : ''}
+    ${attempt.reconciliation ? `<p class="meta">Integrated from the proposal you approved. <a href="${esc(url('/evolution/diff',{id:state.id,attempt:attempt.reconciliation.originalAttempt}))}">View the original reviewed diff</a></p>` : ''}
     <p>Candidate ${commit(attempt.candidateRevision, base, url('/evolution/diff',{id:state.id,attempt:attempt.number}))}</p>
     ${reasons.length ? `<ul class="evolution-reasons">${reasons.map(reason => `<li>${esc(reason)}</li>`).join('')}</ul>` : '<p>Human review is required before this candidate can land.</p>'}
     ${filesSummary(attempt)}<p>${diffLink(state, attempt)} · Base <code>${esc(attempt.baseRevision)}</code></p>
+    ${proposalNotes(attempt)}
     ${valid ? `<details><summary>Terminal review and approval</summary>${command(review)}${command(approve)}</details>` : ''}
     ${valid ? `<form data-evolution-action data-id="${esc(state.id)}" data-revision="${state.revision}" data-candidate="${esc(attempt.candidateRevision)}">
       <label>Review note<input name="note" required maxlength="8000" placeholder="What you checked or why you rejected it"></label>
-      <p class="meta">Approval delivers this exact candidate to the project branch. A changed candidate, policy or branch requires a fresh review.</p>
       <div class="evolution-actions"><button class="button" name="action" value="approve">Approve and deliver</button><button class="button secondary" name="action" value="reject">Reject candidate</button></div>
       <p role="status" data-evolution-result></p></form>` : '<p class="error">Invalid approval binding. Repair the finding history before approval.</p>'}</article>`;
 }

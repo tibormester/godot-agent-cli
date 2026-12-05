@@ -220,6 +220,12 @@ async function land(root, state, context) {
   const head = repo.head(root);
   if (!repo.isAncestor(root, attempt.candidateRevision, head)) {
     if (head !== attempt.baseRevision) {
+      if (attempt.approval) {
+        if (repo.projectChanges(root)) return waiting('The project has local changes. Delivery will retry when the checkout is clean.');
+        const next=lifecycle.apply(root,state.id,state.revision,{kind:'review-delivery',delivery:attempt.delivery,
+          note:'The branch advanced after approval. Verify the approved patch integrated onto its current head.'});
+        return require('./reconciliation').reconcile(root,next,attempt.approval.note,context,settings(root));
+      }
       const updated = lifecycle.apply(root, state.id, state.revision,
         {kind:'correction', note:'The project branch advanced before delivery. Prepare and check against its current revision.'});
       return {job:'rebase', findingId:state.id, state:updated};
@@ -284,10 +290,6 @@ async function cycle(root, context) {
   // Reclassification never upgrades an old verdict to automatic permission.
   for (const state of checked.filter(item => ['approved','awaiting-approval'].includes(item.status))) {
     const attempt = state.attempts.at(-1);
-    if (state.status === 'awaiting-approval' && repo.branch(root) === attempt.branch && repo.head(root) !== attempt.baseRevision) {
-      const next=lifecycle.apply(root,state.id,state.revision,{kind:'correction',note:'The project branch advanced while approval was pending. Prepare a new candidate against the current revision; the original proposal remains pinned.'});
-      return {job:'rebase',findingId:state.id,state:next};
-    }
     const current = policy.classify(root,attempt.baseRevision,attempt.candidateRevision,attempt.acceptance?.hash);
     current.evaluationHash = attempt.evaluation?.hash || null;
     if (!policy.sameBinding(attempt.delivery,current)) {
@@ -354,6 +356,7 @@ async function decide(root, id, options, kind) {
   const context = controls.snapshot(root);
   if (kind==='approve') controls.assertActive(root, context.generation);
   const state = lifecycle.get(root, id), attempt = state.attempts.at(-1);
+  if (typeof options.note !== 'string' || !options.note.trim() || options.note.length > 8000) throw new Error('Supply a nonempty review note of at most 8000 characters');
   if (!Number.isSafeInteger(options.revision) || state.revision !== options.revision) throw new Error('Stale finding revision. Reload the finding and retry.');
   if (!attempt || options.candidate !== attempt.candidateRevision) throw new Error('Candidate differs from the reviewed candidate');
   if (kind==='reject-delivery') {
@@ -363,17 +366,22 @@ async function decide(root, id, options, kind) {
       acceptanceHash:attempt.delivery.acceptanceHash,evaluationHash:attempt.delivery.evaluationHash});
     return {job:'rejected-delivery',findingId:state.id,state:next};
   }
-  if (repo.branch(root) !== attempt.branch || repo.head(root) !== attempt.baseRevision) throw new Error('The project branch or base changed. Request a fresh check before approval.');
+  if (repo.branch(root) !== attempt.branch) throw new Error('The project branch changed. Switch to the proposal’s original branch before approval.');
   const delivery = policy.classify(root, attempt.baseRevision, attempt.candidateRevision, attempt.acceptance?.hash);
   delivery.evaluationHash = attempt.evaluation?.hash || null;
   if (!policy.sameBinding(attempt.delivery, delivery)) throw new Error('Delivery policy or evaluation changed. Request a fresh check before approval.');
+  if (repo.head(root) !== attempt.baseRevision && !repo.isAncestor(root,attempt.candidateRevision,repo.head(root))) {
+    return require('./reconciliation').reconcile(root,state,options.note,context,settings(root));
+  }
   controls.assertActive(root,context.generation);
   const next = lifecycle.apply(root, state.id, state.revision, {kind, note:options.note,
     baseRevision:attempt.baseRevision, candidateRevision:attempt.candidateRevision,
     policyHash:delivery.policyHash, acceptanceHash:delivery.acceptanceHash, evaluationHash:delivery.evaluationHash});
   return kind === 'approve' ? land(root, next, context) : {job:'rejected-delivery', findingId:state.id, state:next};
 }
-const approve = (root, id, options) => decide(root, id, options, 'approve');
+// Serialize deliveries initiated from multiple tabs. Long verification never
+// holds the cancellation/delivery fence; stop can revoke it immediately.
+const approve = (root, id, options) => withModeLock(root,'approval','evolution',()=>decide(root,id,options,'approve'));
 const reject = (root, id, options) => decide(root, id, options, 'reject-delivery');
 async function retry(root,id,{revision,note}) {
   return withModeLock(root,'evolution','evolution',()=>{
