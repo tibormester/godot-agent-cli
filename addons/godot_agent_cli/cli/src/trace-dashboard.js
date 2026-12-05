@@ -6,6 +6,7 @@ const {createQueries} = require('./trace-dashboard-query');
 const ui = require('./trace-dashboard-ui');
 const {reviewPage} = require('./trace-dashboard-reviews');
 const evolution = require('./trace-dashboard-evolution');
+const reviewContext = require('./trace-dashboard-context');
 const {createProgress} = require('./trace-dashboard-progress');
 const {createDashboardDocs} = require('./trace-dashboard-docs');
 const {documentationPage, terminal} = require('./trace-dashboard-docs-ui');
@@ -22,6 +23,7 @@ const assets = new Map([
   ['/assets/dashboard-controls.js', ['dashboard-controls.js', 'text/javascript']],
   ['/assets/dashboard-console.js', ['dashboard-console.js', 'text/javascript']],
   ['/assets/dashboard-evolution.js', ['dashboard-evolution.js', 'text/javascript']],
+  ['/assets/dashboard-evaluator-settings.js', ['dashboard-evaluator-settings.js', 'text/javascript']],
   ['/assets/gdli.svg', ['gdli.svg', 'image/svg+xml']],
 ]);
 const traceFilters = ['source', 'includeReview', 'harness', 'outcome', 'from', 'to', 'refresh'];
@@ -39,6 +41,7 @@ const routes = {
   '/transcript': ['token'],
   '/evolution': [],
   '/evolution/diff': ['id', 'attempt'],
+  '/evolution/context': ['id','attempt'],
 };
 
 function httpError(statusCode, message) {
@@ -168,7 +171,7 @@ async function startDashboard(root, {port} = {}) {
       const url = new URL(req.url, origin);
       if (url.origin !== origin || req.url.length > 4096) throw httpError(400, 'Invalid dashboard URL');
       const route = url.pathname;
-      if (route === '/evolution/action' || route === '/evolution/limits') {
+      if (['/evolution/action','/evolution/limits','/evolution/evaluators'].includes(route)) {
         const json = (code, data) => send(code, 'application/json', JSON.stringify(data));
         if (req.method !== 'POST') {
           res.setHeader('Allow', 'POST');
@@ -178,7 +181,11 @@ async function startDashboard(root, {port} = {}) {
           ![undefined, 'same-origin'].includes(req.headers['sec-fetch-site'])) {
           return json(403, {error:'Use the Evolution controls from this dashboard.'});
         }
-        try { return json(200, await (route === '/evolution/limits' ? evolution.saveAllowances : evolution.action)(root, await jsonInput(req))); }
+        try {
+          const action=route==='/evolution/evaluators' ? require('./trace-dashboard-evaluator-settings').save : route==='/evolution/limits' ? evolution.saveAllowances : evolution.action;
+          const result=await action(root, await jsonInput(req));
+          return json(result.job==='decision-saved' ? 202 : 200,result);
+        }
         catch (error) { return json(error.statusCode || 500, {error:error.statusCode ? error.message : 'Unable to update Evolution. Reload its current status.'}); }
       }
       if (route === '/console') {
@@ -211,6 +218,10 @@ async function startDashboard(root, {port} = {}) {
       if (asset) return send(200, asset.type, asset.data);
       if (!Object.hasOwn(routes, route)) throw httpError(404, 'This dashboard page does not exist.');
       const q = queryFor(url);
+      if (route==='/evolution/context') {
+        if (![undefined,'same-origin','none'].includes(req.headers['sec-fetch-site'])) throw httpError(403,'Copy review context from this dashboard.');
+        return send(200,'text/plain',reviewContext.context(root,q,origin,evolution.readEvolution(root)));
+      }
       if (route === '/burst' && q.embed) {
         res.setHeader('Content-Security-Policy', contentSecurityPolicy.replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
       }
@@ -254,11 +265,12 @@ async function startDashboard(root, {port} = {}) {
         ({title, body} = route === '/evolution' ? evolution.evolutionPage(root, evolutionView, progress) : evolution.diffPage(root, q));
       } else {
         active = 'Reviews';
-        ({title, body} = await reviewPage(root, route, q, queries, progress));
+        ({title, body} = await reviewPage(root, route, q, queries, progress, evolutionView));
       }
       // Refresh only status regions. Approval forms, filters and reading position
       // remain owned by the user; a status read never executes a worker action.
-      if (req.headers['x-gdli-evolution-status'] === '1') return send(200, 'application/json', JSON.stringify({fragments:progress.fragments}));
+      if (req.headers['x-gdli-evolution-status'] === '1') return send(200, 'application/json', JSON.stringify({fragments:progress.fragments,requests:evolutionView.requests,
+        proposals:evolutionView.findings.map(state=>({id:state.id,status:state.status,revision:state.revision,candidate:state.attempts.at(-1)?.candidateRevision}))}));
       const embedded = route === '/burst' && q.embed;
       if (!embedded && active !== 'Evolution') body = evolution.pendingNotice(evolutionView) + body;
       send(200, 'text/html', ui.layout({project, title, active, body, consolePanel, embedded}));
@@ -277,6 +289,9 @@ async function startDashboard(root, {port} = {}) {
     if (error.code === 'EADDRINUSE') throw new Error('Port ' + port + ' is in use. If this dashboard is already running, open http://127.0.0.1:' + port + '/. Otherwise use --port 0 for a free port.');
     throw error;
   });
+  // Recover durable decisions on explicit service startup, never on a status GET.
+  try { await evolution.resumeRequests(root); }
+  catch (error) { console.error('Unable to resume saved Evolution decisions: '+error.message); }
   let closing;
   function cleanup() {
     closing ??= shell.close().finally(docs.close);

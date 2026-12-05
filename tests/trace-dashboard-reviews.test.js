@@ -27,7 +27,8 @@ test('review lists page archive headers, and claim and revision citations retain
   const root = project(t);
   const queries = createQueries(root);
   const page = (route, q = {}) => reviewPage(root, route, q, queries).body;
-  assert.match(page('/reviews'), /No evidence packets/);
+  assert.match(page('/reviews'), /No findings/);
+  assert.match(page('/reviews',{tab:'packets'}), /No evidence packets/);
   assert.match(page('/reviews', {tab: 'findings'}), /No findings/);
   const first = review.prepare(root, [call('pi:a'), call('pi:b')], {feature: '<Original issue>'});
   review.finish(root, first.id);
@@ -64,11 +65,26 @@ test('review lists page archive headers, and claim and revision citations retain
   for (const [tab, route] of [['packets', '/packet'], ['findings', '/finding']]) {
     const itemIds = [0, 1].map(offset => {
       const rendered = page('/reviews', {tab, rows: 1, offset});
-      return links(rendered).filter(u => u.pathname === route).map(u => u.searchParams.get('id'));
+      return [...new Set(links(rendered).filter(u => u.pathname === route).map(u => u.searchParams.get('id')))];
     });
     assert.equal(itemIds[0].length, 1);
     assert.equal(itemIds[1].length, 1);
     assert.notEqual(itemIds[0][0], itemIds[1][0]);
   }
   assert.deepEqual(reads, []);
+});
+
+test('review groups keep proposal and checker packets together without hiding legacy or unassigned evidence',t=>{
+ const root=project(t), group=require('../addons/godot_agent_cli/cli/src/trace-dashboard-review-groups');
+ const intake=review.prepare(root,[call('development')]);review.finish(root,intake.id);
+ const finding=review.record(root,{packetId:intake.id,burstIds:[intake.bursts[0].id],claim:'Fix <a concrete problem>'});
+ const experiment=()=>{const p=review.prepare(root,[call(randomUUID(),'experiment')],{source:'experiment'});review.finish(root,p.id);return p;};
+ const proposal=experiment(),check=experiment(),old=experiment(),unassigned=experiment();
+ const view={findings:[{id:finding.id,attempts:[{number:1,status:'awaiting-approval',proposalExperiment:{packetId:proposal.id},reviewExperiment:{packetId:check.id}}],decisionHistory:[{kind:'decision',experiment:{packetId:old.id}}]}]};
+ const page=review.findingPage(root,{}),html=group.render(root,page,page.items,view);
+ assert.match(html,/Attempt 1/);assert.equal((html.match(/<summary>Attempt 1/g)||[]).length,1);
+ for(const id of [proposal.id,check.id,old.id,unassigned.id])assert.ok(html.includes('/packet?id='+id));
+ assert.match(html,/Proposal experiment/);assert.match(html,/Independent check/);assert.match(html,/Initial attempt/);assert.match(html,/Evidence without a finding/);
+ assert.match(html,/Fix &lt;a concrete problem&gt;/);assert.doesNotMatch(html,/<a concrete problem>/);
+ assert.match(group.evaluator({harness:'claude',model:'<model>',reasoning:'high'}),/&lt;model&gt;/);
 });

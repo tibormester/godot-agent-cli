@@ -416,6 +416,22 @@ test('integration variants preserve candidate allowances and approved delivery r
   assert.equal(corrected.status,'open','Reconciliation did not consume the second candidate allowance');
 });
 
+test('a saved approval resumes only its exact patch and cancellation generation', async t=>{
+  const f=evolutionFixture(t), controls=require('../addons/gdli_evolution/controls');
+  await f.worker.tick(f.root);
+  const state=(await f.worker.tick(f.root)).state, attempt=state.attempts.at(-1), note='Saved user review';
+  f.write('developer-note.txt','Uncommitted work delays delivery\n');
+  await f.worker.approve(f.root,f.id,{revision:state.revision,candidate:attempt.candidateRevision,note});
+  const generation=controls.snapshot(f.root).generation;
+  await assert.rejects(f.worker.resumeApproval(f.root,f.id,{candidate:attempt.candidateRevision,note:'Another review',generation}),/no longer matches/);
+  await assert.rejects(f.worker.resumeApproval(f.root,f.id,{candidate:'f'.repeat(40),note,generation}),/no longer matches/);
+  fs.rmSync(path.join(f.root,'developer-note.txt'));
+  const result=await f.worker.resumeApproval(f.root,f.id,{candidate:attempt.candidateRevision,note,generation});
+  assert.equal(result.job,'land');
+  await controls.stop(f.root);await controls.resume(f.root);
+  await assert.rejects(f.worker.resumeApproval(f.root,f.id,{candidate:attempt.candidateRevision,note,generation}),/cancelled/);
+});
+
 test('approval automatically verifies again if the branch advances while the integration agent runs', async t => {
   const f=evolutionFixture(t,{reconcileMode:'advance'});
   await f.worker.tick(f.root);

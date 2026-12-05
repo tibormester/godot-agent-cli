@@ -133,7 +133,7 @@ test('live progress appears on overview, Evolution, packet and finding pages wit
   const before=snapshot(path.join(p.root,'.gdli/evolution'));
   const dashboard=await startDashboard(p.root,{port:0});
   t.after(dashboard.close);
-  for(const route of ['', 'evolution', 'reviews', 'reviews?tab=findings', 'packet?id='+packet.id, 'finding?id='+id]) {
+  for(const route of ['', 'evolution', 'reviews', 'reviews?tab=findings','reviews?tab=packets', 'packet?id='+packet.id, 'finding?id='+id]) {
     const html=await (await fetch(dashboard.url+route)).text();
     assert.match(html,/data-evolution-live=/,route);
     assert.match(html,/Generating a proposal/,route);
@@ -145,7 +145,7 @@ test('live progress appears on overview, Evolution, packet and finding pages wit
     assert.ok(Object.keys(fragments).length>0,route);
     assert.doesNotMatch(JSON.stringify(fragments),/data-evolution-action|data-token=|"pid"|"owner"/);
     if(route==='') assert.ok(fragments.overview.includes('Generating a proposal'));
-    if(route==='reviews') assert.ok(fragments['packet-badge:'+packet.id].includes('Evidence reviewed'));
+    if(route==='reviews?tab=packets') assert.ok(fragments['packet-badge:'+packet.id].includes('Evidence reviewed'));
   }
   const first=await (await fetch(dashboard.url,{headers:{'X-GDLI-Evolution-Status':'1'}})).json();
   fs.rmSync(path.join(p.root,'.gdli/evolution/running'),{recursive:true});
@@ -164,7 +164,7 @@ test('empty review lists keep a live region so newly generated evidence and find
   const {packet,id}=openFinding(p.root);
   const next=await (await fetch(dashboard.url+'reviews?tab=findings',{headers})).json();
   assert.ok(next.fragments['review-list:findings'].includes('/finding?id='+id));
-  const packets=await (await fetch(dashboard.url+'reviews',{headers})).json();
+  const packets=await (await fetch(dashboard.url+'reviews?tab=packets',{headers})).json();
   assert.ok(packets.fragments['review-list:packets'].includes('/packet?id='+packet.id));
 });
 
@@ -180,7 +180,11 @@ test('finding decisions expose recorded reasons, frozen experiments and history 
   t.after(dashboard.close);
   const headers={'X-GDLI-Evolution-Status':'1'};
   const read=async route => (await (await fetch(dashboard.url+route,{headers})).json()).fragments;
-  for (const route of ['evolution','finding?id='+id]) {
+  const compact=Object.values(await read('evolution')).join('');
+  assert.ok(compact.includes('/finding?id='+id+'#evolution-decision'));
+  assert.match(compact,/Why deferred\?/);
+  assert.doesNotMatch(compact,/frozen replay blocked/);
+  for (const route of ['finding?id='+id]) {
     const fragments=await read(route), html=Object.values(fragments).join('');
     assert.match(html,/Recorded decision · Deferred/);
     assert.match(html,/frozen replay blocked by &lt;sandbox&gt;/);

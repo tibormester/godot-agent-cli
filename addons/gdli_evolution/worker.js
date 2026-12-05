@@ -30,6 +30,7 @@ function settings(root) {
   policy.readPolicy(root, config);
   budgets.limits(root, config.limits);
   require('./execution').settings(root,config.execution);
+  require('./evaluators').validate(config.evaluators);
   return config;
 }
 
@@ -253,7 +254,7 @@ async function judgeWindow(root, state, config, key, context) {
   controls.assertActive(root,context.generation);
   const next = applyResponse(root, key, () => lifecycle.apply(root, state.id, state.revision, {
     kind:'judge', outcome:response.outcome, rationale:response.rationale, eventIds:response.eventIds,
-    reviewer:config.runner ? 'project-runner' : 'codex-exec',
+    reviewer:config.runner ? 'project-runner' : JSON.parse(fs.readFileSync(path.join(jobFolder(root,key),'invocation.json'),'utf8')).harness+'-exec',
   }));
   return {job:'judge', findingId:state.id, state:next};
 }
@@ -354,6 +355,7 @@ async function tick(root, {generation} = {}) {
 }
 async function decide(root, id, options, kind) {
   const context = controls.snapshot(root);
+  if (options.generation !== undefined) controls.assertActive(root,options.generation);
   if (kind==='approve') controls.assertActive(root, context.generation);
   const state = lifecycle.get(root, id), attempt = state.attempts.at(-1);
   if (typeof options.note !== 'string' || !options.note.trim() || options.note.length > 8000) throw new Error('Supply a nonempty review note of at most 8000 characters');
@@ -383,6 +385,17 @@ async function decide(root, id, options, kind) {
 // holds the cancellation/delivery fence; stop can revoke it immediately.
 const approve = (root, id, options) => withModeLock(root,'approval','evolution',()=>decide(root,id,options,'approve'));
 const reject = (root, id, options) => decide(root, id, options, 'reject-delivery');
+// Recover a saved request interrupted after approval was journaled. A queue
+// receipt authorizes only the same patch (or its verified Git integration).
+const resumeApproval = (root,id,options) => withModeLock(root,'approval','evolution',()=>{
+  controls.assertActive(root,options.generation);
+  const state=lifecycle.get(root,id), attempt=state.attempts.at(-1);
+  if (state.status!=='approved' || attempt.approval?.note!==options.note ||
+      ![attempt.candidateRevision,attempt.reconciliation?.candidateRevision].includes(options.candidate)) {
+    throw new Error('The saved approval no longer matches this proposal. Review its current status.');
+  }
+  return land(root,state,{generation:options.generation});
+});
 async function retry(root,id,{revision,note}) {
   return withModeLock(root,'evolution','evolution',()=>{
     if (typeof note!=='string' || !note.trim() || note.length>8000) throw new Error('Supply a nonempty retry note of at most 8000 characters');
@@ -407,4 +420,4 @@ async function retry(root,id,{revision,note}) {
     return {job:'retry-ready',findingId:state.id,state:next};
   });
 }
-module.exports = {tick, folder, approve, reject, retry};
+module.exports = {tick, folder, approve, reject, retry, resumeApproval};

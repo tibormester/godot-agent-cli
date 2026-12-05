@@ -79,6 +79,9 @@ function readProgress(root, findings = []) {
         const value = json(path.join(dir, 'running', entry.name));
         if (!value || typeof value.stage !== 'string' || !Object.hasOwn(stages, value.stage) || !at(value.at)) throw new Error('Invalid evaluator receipt');
         const job = {stage:value.stage, label:stages[value.stage], at:value.at,
+          harness:typeof value.harness==='string' ? value.harness : undefined,
+          model:typeof value.model==='string' ? value.model : undefined,
+          reasoning:typeof value.reasoning==='string' ? value.reasoning : undefined,
           findingId:FINDING.test(value.findingId || '') ? value.findingId : undefined,
           packetId:PACKET.test(value.packetId || '') ? value.packetId : undefined};
         const owner = alive(value.owner), child = alive(value.pid);
@@ -107,7 +110,13 @@ function readProgress(root, findings = []) {
       result.retries.find(job => job.findingId === state.id && Date.parse(job.retryAt) > Date.now());
     let label = states[state.status] || state.status || 'Unknown';
     const integration=state.attempts?.at(-1)?.integration;
+    const deliveryRequest=state.deliveryRequest;
     if (integration && state.status === 'awaiting-approval') label='Integration needs review';
+    if (state.status==='awaiting-approval' && deliveryRequest) {
+      if (deliveryRequest.status==='queued') label='Decision saved; queued for verification';
+      else if (deliveryRequest.status==='verifying') label='Verifying saved decision';
+      else if (['failed','blocked','cancelled'].includes(deliveryRequest.status)) label='Saved decision needs attention';
+    }
     if (state.status === 'open' && Number.isSafeInteger(state.cycle)) {
       safely('Acceptance checks', () => {
         if (fs.existsSync(path.join(dir, 'acceptance', state.id, String(state.cycle).padStart(8,'0') + '.json'))) label = 'Queued for proposal';
@@ -116,7 +125,7 @@ function readProgress(root, findings = []) {
     result.findings.push({id:state.id, packetId:state.packetId, claim:state.claim, status:state.status,
       label:active?.label || (retry ? retry.blocked ? 'Needs attention' : 'Waiting to retry' : label), active, retry,
       attempts:state.attempts?.length || 0, progress:state.progress,
-      decision:state.decision, mergeInto:state.mergeInto, decisionHistory:state.decisionHistory || [],integration});
+      decision:state.decision, mergeInto:state.mergeInto, decisionHistory:state.decisionHistory || [],integration,deliveryRequest});
   }
   result.active.sort((a,b) => a.at.localeCompare(b.at));
   return result;
@@ -129,6 +138,7 @@ function summary(progress, installed = true) {
     {code:'stopping',label:'Stopping an evaluator',detail:'Evolution is paused and a previous evaluator is still shutting down.'} :
     {code:'paused',label:'Paused',detail:'Evolution is paused. Resume it to permit new work.'};
   if (active.length) return {code:active[0].stage, label:active[0].label, detail:progress.enabled ? 'An evaluator is running.' : 'A manual evaluator is running; automatic work is disabled.'};
+  if (progress.findings.some(f=>['queued','verifying'].includes(f.deliveryRequest?.status))) return {code:'delivery-queued',label:'Processing saved decisions',detail:'Your decisions are saved. Git integration and agent verification continue even if you leave the dashboard.'};
   if (interrupted.some(job => job.stopping)) return {code:'interrupted',label:'Evaluator needs attention',detail:'An execution is stopping or has lost its controller. Check Evolution status before restarting it.'};
   if (!progress.enabled) return {code:'disabled',label:'Disabled',detail:'Enable GDLI Evolution in the project’s Plugins settings for automatic work.'};
   if (!listener.running) return {code:'listener-stopped',label:'Listener stopped',detail:'Automatic checks cannot run until the background listener starts.'};

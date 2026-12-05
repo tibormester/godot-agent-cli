@@ -8,6 +8,8 @@ const {writeJSON, readJSON} = require('./runtime-state');
 const controls = require('./controls');
 const budgets = require('./budgets');
 const execution = require('./execution');
+const evaluators = require('./evaluators');
+const harnesses = require('./harnesses');
 
 const instructions = {
   acceptance: [
@@ -55,21 +57,20 @@ async function evaluate(job, runner, jobDir, context = {}) {
   if (root) controls.assertActive(root, generation);
   const file = path.join(jobDir, 'response.json');
   const access = execution.settings(root,context.execution);
+  const selection=runner ? {harness:'project-runner',model:null,reasoning:null} : evaluators.resolve(evaluators.settings(root),job.stage);
+  const cliVersion=runner ? undefined : harnesses.checkCapability(selection,execution.sandbox(job.stage,access));
+  const invocation=runner ? {command:runner.command,args:runner.args || [],env:{},selection:{...selection,sandbox:'project-runner'}} :
+    harnesses.launch(job,selection,access,jobDir,judgmentSchema,cliVersion);
+  if(cliVersion)invocation.selection.cliVersion=cliVersion;
   const identity = createHash('sha256').update(JSON.stringify({job, runner:runner || null, generation,
+    invocation:{command:invocation.command,selection:invocation.selection},
+    inherited:runner ? null : evaluators.fingerprint(selection.harness,job.cwd),
     sandbox:runner ? null : execution.sandbox(job.stage,access)})).digest('hex');
   const cached = readJSON(path.join(jobDir, 'response-context.json'));
   if (fs.existsSync(file) && cached?.identity === identity) return readJSON(file);
   const lastMessage = path.join(jobDir, 'last-message.txt');
-  const command = runner?.command || process.env.CODEX_APP_RUNTIME_CLI_PATH || 'codex';
+  const {command,args}=invocation;
   const judge = job.stage === 'judge';
-  const args = runner ? runner.args || [] : execution.args(job.stage,access,lastMessage);
-  if (!runner && judge) {
-    const schema = path.join(jobDir, 'judgment-schema.json');
-    writeJSON(schema, judgmentSchema);
-    args.push('--skip-git-repo-check', '--ephemeral', '--output-schema', schema);
-  }
-  if (!runner && ['check','reconcile'].includes(job.stage) && job.baselineCwd) args.push('--add-dir', job.baselineCwd);
-  if (!runner) args.push('-');
   const input = runner ? JSON.stringify({...job, instructions:instructions[job.stage]}) : [
     instructions[job.stage],
     ...(!judge ? ['The host owns Git delivery, history and state transitions. Run tests from the supplied checkout.',
@@ -80,6 +81,12 @@ async function evaluate(job, runner, jobDir, context = {}) {
   const scratch = judge ? fs.mkdtempSync(path.join(os.tmpdir(), 'gdli-judge-')) : null;
   let child, closed, receipt, activeFile, poll, timeout, termination;
   let stdout = '', stderr = '', failure;
+  const run={id:randomUUID(),...invocation.selection,command,stage:job.stage,generation,
+    at:new Date().toISOString(),status:'running'};
+  const persistRun=()=>{
+    writeJSON(path.join(jobDir,'runs',run.id+'.json'),run);
+    writeJSON(path.join(jobDir,'invocation.json'),run);
+  };
   const abort = error => {
     if (failure) return;
     failure = error;
@@ -91,7 +98,8 @@ async function evaluate(job, runner, jobDir, context = {}) {
     const launch = () => {
       receipt = root ? budgets.reserve(root, budgets.limits(root, context.limits)) : {timeoutMs:20 * 60_000};
       child = spawn(command, args, {cwd:scratch || job.cwd, windowsHide:true, detached:process.platform !== 'win32',
-        stdio:['pipe','pipe','pipe'], env:{...process.env, GDLI_TRACE_REVIEW:'1', GDLI_TRACE_SOURCE:'experiment'}});
+        stdio:['pipe','pipe','pipe'], env:{...process.env,...invocation.env, GDLI_TRACE_REVIEW:'1', GDLI_TRACE_SOURCE:'experiment',
+          ...(!runner && {GDLI_HARNESS:selection.harness})}});
       closed = new Promise(resolve => {
         child.once('error', error => { failure = error; });
         child.once('close', (status, signal) => resolve({status,signal}));
@@ -100,8 +108,9 @@ async function evaluate(job, runner, jobDir, context = {}) {
         activeFile = path.join(controls.folder(root), 'running', randomUUID() + '.json');
         writeJSON(activeFile, {owner:process.pid,pid:child.pid,generation,stage:job.stage,at:new Date().toISOString(),
           jobId:path.basename(jobDir), findingId:job.findingId, packetId:job.packet?.id,
-          sandbox:runner ? 'project-runner' : execution.sandbox(job.stage,access)});
+          ...invocation.selection});
       }
+      persistRun();
     };
     if (root) await controls.withDeliveryFence(root,generation,launch); else launch();
     {
@@ -136,13 +145,18 @@ async function evaluate(job, runner, jobDir, context = {}) {
       throw new Error(job.stage + ' evaluator failed: ' +
         (failure?.message || stderr.trim().slice(-2000) || 'exit ' + result.status));
     }
-    const raw = runner ? stdout : fs.readFileSync(lastMessage, 'utf8');
-    const response = JSON.parse(raw.trim());
+    const decoded=runner ? {response:harnesses.object(stdout)} : harnesses.decode(selection.harness,stdout,lastMessage);
+    const response=decoded.response;
+    if (decoded.observedModels?.length) run.observedModels=decoded.observedModels;
     if (!response || typeof response !== 'object' || Array.isArray(response)) throw new Error('Evaluator must return a JSON object.');
     // A receipt from a revoked generation cannot be used by a resumed stage.
-    const persist = () => { writeJSON(file, response); writeJSON(path.join(jobDir,'response-context.json'), {identity}); };
+    const persist = () => { run.status='completed';run.finishedAt=new Date().toISOString();persistRun();writeJSON(file, response); writeJSON(path.join(jobDir,'response-context.json'), {identity}); };
     if (root) await controls.withDeliveryFence(root,generation,persist); else persist();
     return response;
+  } catch(error) {
+    run.status=error.code==='EVOLUTION_CANCELLED' ? 'cancelled' : 'failed';run.error=error.message.slice(0,2000);run.finishedAt=new Date().toISOString();
+    if (receipt) persistRun();
+    throw error;
   } finally {
     clearInterval(poll);
     clearTimeout(timeout);

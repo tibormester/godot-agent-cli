@@ -141,7 +141,7 @@ function catalog(root, source) {
       const version = stamp(payloadFile);
       let entry = before[slot];
       if (!version) { dirty = true; continue; }
-      if (entry?.stamp !== version || (!entry.invalid && (typeof entry.id !== 'string' || !PACKET.test(entry.id) ||
+      if (entry?.stamp !== version || (!entry.invalid && (entry.metadataVersion!==1 || typeof entry.id !== 'string' || !PACKET.test(entry.id) ||
           !Number.isSafeInteger(entry.calls) || !Number.isFinite(entry.first) ||
           !Number.isFinite(entry.last) || !validTime(entry.at)))) {
         dirty = true;
@@ -153,7 +153,8 @@ function catalog(root, source) {
             first = Math.min(first, time);
             last = Math.max(last, time);
           }
-          entry = {stamp: version, id: p.id, at: p.at, calls: p.events.length, first, last};
+          entry = {stamp: version, id: p.id, at: p.at, calls: p.events.length, first, last,metadataVersion:1,
+            ...(typeof p.evolutionJob==='string' && {evolutionJob:p.evolutionJob}),...(p.execution && {execution:p.execution})};
         } catch { entry = {stamp: version, invalid: true}; }
       }
       if (!entry.invalid) {

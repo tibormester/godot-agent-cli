@@ -29,7 +29,7 @@ function layout({project, title, active, body, consolePanel = '', embedded = fal
   }).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>${esc(title)} · ${esc(project)} · GDLI</title><link rel="icon" href="/assets/gdli.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/assets/dashboard.css"><script src="/assets/dashboard-time.js" defer></script><script src="/assets/dashboard-controls.js" defer></script><script src="/assets/dashboard.js" defer></script><script src="/assets/dashboard-console.js" defer></script><script src="/assets/dashboard-evolution.js" defer></script></head><body${embedded ? ' class="embedded-burst"' : ''}>
+    <link rel="stylesheet" href="/assets/dashboard.css"><script src="/assets/dashboard-time.js" defer></script><script src="/assets/dashboard-controls.js" defer></script><script src="/assets/dashboard.js" defer></script><script src="/assets/dashboard-console.js" defer></script><script src="/assets/dashboard-evolution.js" defer></script><script src="/assets/dashboard-evaluator-settings.js" defer></script></head><body${embedded ? ' class="embedded-burst"' : ''}>
     <a class="skip" href="#main">Skip to content</a>
     ${embedded ? '' : `<header class="app-header"><div class="shell mast"><a class="brand" href="/"><img src="/assets/gdli.svg" width="32" height="32" alt=""><strong>GDLI</strong></a><span class="project" title="Godot project">${esc(project)}</span></div>
     <nav class="shell primary-nav" aria-label="Main navigation">${nav}</nav></header>`}

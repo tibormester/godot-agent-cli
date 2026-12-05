@@ -7,6 +7,12 @@ function link(route, id, text = aliasFor(id)) {
   return `<a href="${esc(url(route, {id}))}">${esc(text)}</a>`;
 }
 const badge = (text, active = false) => `<span class="badge evolution-progress-badge${active ? ' is-active' : ''}">${esc(text)}</span>`;
+const compactClaim = value => {
+  const text = String(value || '').trim().replace(/\s+/g, ' ');
+  if (text.length <= 150) return text;
+  const cut = text.lastIndexOf(' ', 149);
+  return text.slice(0, cut > 75 ? cut : 149) + '…';
+};
 const stamp = value => value && Number.isFinite(Date.parse(value)) ? timeLabel(value) + ' UTC' : 'Not recorded';
 
 function createProgress(root, view) {
@@ -77,11 +83,13 @@ function createProgress(root, view) {
     const monitored = progress.findings.filter(f => ['watching','suspected-regression','satisfied','target-met'].includes(f.status)).length;
     const next = progress.cadence?.nextCheckAt;
     const active = progress.active[0];
+    const pending=view.pending.filter(({state})=>!['queued','verifying'].includes(state.deliveryRequest?.status)).length;
+    const saved=view.pending.length-pending;
     return live('overview', `<div class="section-head"><h2>Evolution</h2><a href="/evolution">View progress</a></div>
       <div class="evolution-current">${badge(current.label, Boolean(active))}${active ? `<span class="meta">Started ${stamp(active.at)}</span>` : ''}</div>
       <p>${esc(current.detail)}</p>${active && jobLinks(active) ? `<p>${jobLinks(active)}</p>` : ''}
       ${next && progress.listener.running && progress.enabled && !progress.control.paused ? `<p class="meta">Next check ${stamp(next)}</p>` : ''}
-      <div class="evolution-totals"><span>${callCount(queued, 'queued finding')}</span><a href="/evolution#proposals">${callCount(view.pending.length, 'proposal')} awaiting approval</a><span>${callCount(monitored, 'change')} being monitored</span></div>
+      <div class="evolution-totals"><span>${callCount(queued, 'queued finding')}</span><a href="/evolution#proposals">${callCount(pending, 'proposal')} awaiting approval${saved ? ` · ${saved} saved decisions in progress` : ''}</a><span>${callCount(monitored, 'change')} being monitored</span></div>
       <p class="meta evolution-refresh-note">Updates every 5 seconds while this page is visible.</p>`);
   }
   function details() {
@@ -98,19 +106,22 @@ function createProgress(root, view) {
     if (budget) facts.push(['Daily evaluator allowance', `${budget.usage.jobs} / ${budget.limits.maxJobsPerDay ?? 'Unlimited'} invocations · ${duration(budget.usage.runtimeMs)} / ${budget.limits.maxRuntimeMsPerDay === null ? 'Unlimited' : duration(budget.limits.maxRuntimeMsPerDay)} runtime used or reserved`]);
     if (progress.execution) facts.push(['Evaluator execution access', esc(progress.execution === 'danger-full-access' ? 'Full access for execution; evidence-only judging remains read-only' : progress.execution)]);
     const active = progress.active.map(job => `<li><strong>${esc(job.label)}</strong> · ${esc(duration(Math.max(0, Math.floor((Date.now() - Date.parse(job.at)) / 1000) * 1000)))} elapsed
+      ${job.harness ? `<p class="meta">${esc(job.harness)} · ${esc(job.model || 'Harness model default')} · ${esc(job.reasoning || 'Default reasoning')}</p>` : ''}
       <p>${jobLinks(job) || 'This older execution record does not identify its packet or finding.'}</p></li>`).join('');
     const warnings = [...view.warnings, ...progress.warnings, ...progress.interrupted.map(job => job.stopping ? 'An evaluator has lost its current execution generation or controller.' : 'An interrupted evaluator receipt remains; it is not shown as running.')];
     const retry = progress.retries.map(job => `<li>${jobLinks(job) || esc(job.jobId)} · ${badge(job.blocked ? 'Needs attention' : 'Retry recorded')}
       ${job.reason ? `<p>${esc(job.reason)}</p>` : ''}${job.retryAt ? `<p class="meta">Retry after ${stamp(job.retryAt)}</p>` : ''}</li>`).join('');
-    const queue = progress.findings.map(f => `<li${f.status === 'awaiting-approval' ? '' : ` id="${esc(f.id)}"`}><div>${link('/finding', f.id, f.claim || aliasFor(f.id))} ${badge(f.label, Boolean(f.active))}</div>
+    const queue = progress.findings.map(f => `<li${f.status === 'awaiting-approval' ? '' : ` id="${esc(f.id)}"`}><div>${link('/finding', f.id, compactClaim(f.claim) || aliasFor(f.id))} ${badge(f.label, Boolean(f.active))}</div>
       <p class="meta">${callCount(f.attempts, 'attempt')}${f.packetId ? ' · ' + link('/packet', f.packetId, 'Source evidence') : ''}${f.progress ? ` · ${esc(f.progress.samples || 0)} samples recorded; ${esc(f.progress.needed || 0)} more needed` : ''}</p>
-      ${decisionNote(f)}${!f.decision && f.decisionHistory.length ? `<p>${link('/finding', f.id, 'View decision history')}</p>` : ''}</li>`).join('');
+      ${f.decision ? `<p>${decisionLink(f)}</p>` : f.decisionHistory.length ? `<p>${link('/finding', f.id, 'View decision history')}</p>` : ''}</li>`).join('');
     return live('details', `<div class="section-head"><h2>Current progress</h2>${badge(current.label, Boolean(progress.active.length))}</div><p>${esc(current.detail)}</p>
       ${active ? `<h3>Running now</h3><ul class="evolution-work-list">${active}</ul>` : ''}
+      <details class="evolution-runtime-details"><summary>Schedule, listener and evaluator usage</summary>
       <dl class="evolution-facts">${facts.map(([name,value]) => `<div><dt>${esc(name)}</dt><dd>${value}</dd></div>`).join('')}</dl>
       ${progress.lastRun?.job ? `<p class="meta">Last result: ${esc(progress.lastRun.job)}${progress.lastRun.packetId ? ' · ' + link('/packet', progress.lastRun.packetId, 'Reviewed evidence') : ''}${Array.isArray(progress.lastRun.findings) ? ' · ' + callCount(progress.lastRun.findings.length, 'finding') : ''}${progress.lastRun.findingId ? ' · ' + link('/finding', progress.lastRun.findingId) : ''}</p>` : ''}
-      ${progress.lastRun?.error ? `<p class="error">Last check failed: ${esc(progress.lastRun.error)}</p>` : ''}
       ${progress.lastRun?.reason ? `<p class="notice">${esc(progress.lastRun.reason)}</p>` : ''}
+      </details>
+      ${progress.lastRun?.error ? `<p class="error">Last check failed: ${esc(progress.lastRun.error)}</p>` : ''}
       ${warnings.length ? `<ul class="evolution-warnings">${warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
       ${retry ? `<h3>Retries and blocked work</h3><ul class="evolution-work-list">${retry}</ul>` : ''}
       <h3>Finding progress</h3>${queue ? `<ul class="evolution-work-list">${queue}</ul>` : '<p class="empty">No findings have entered Evolution yet.</p>'}
@@ -141,7 +152,7 @@ function createProgress(root, view) {
       ${f?.integration ? `<p class="error">Integration needs attention: ${esc(f.integration.note)}</p>${decisionEvidence(f.integration)}` : ''}
       <div id="evolution-decision">${decisionNote(f)}${f && ['deferred','rejected','merged'].includes(f.status) && !f.decision ? '<p class="meta">No Evolution decision note is available. Check the trace revision history below for an earlier decision.</p>' : ''}${decisionHistory(f)}</div>
       ${f?.status === 'deferred' ? '<p class="meta">Deferred findings are not automatically retried. Reopening a finding records a new review cycle; it does not approve or deliver a patch.</p>' : ''}
-      ${f?.active ? `<p class="meta">Started ${stamp(f.active.at)}</p>` : ''}
+      ${f?.active ? `<p class="meta">Started ${stamp(f.active.at)}${f.active.harness ? ` · ${esc(f.active.harness)} · ${esc(f.active.model || 'Harness model default')} · ${esc(f.active.reasoning || 'Default reasoning')}` : ''}</p>` : ''}
       ${f?.retry?.retryAt ? `<p class="meta">Retry after ${stamp(f.retry.retryAt)}</p>` : ''}
       ${f ? `<p class="meta">${callCount(f.attempts, 'attempt')}${f.progress ? ` · ${esc(f.progress.samples || 0)} samples; ${esc(f.progress.needed || 0)} more needed` : ''}</p>` : ''}
       <p><a href="/evolution#${esc(id)}">View Evolution details${f?.status === 'awaiting-approval' ? ' and proposal' : ''}</a></p>`);

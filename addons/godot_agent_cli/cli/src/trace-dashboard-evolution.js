@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
 const {esc, url, timeLabel} = require('./trace-dashboard-ui');
+const reviewContext = require('./trace-dashboard-context');
 
 const ID = /^F-[a-f0-9-]{36}$/;
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -63,13 +64,19 @@ function readEvolutionHistory(root) {
 
 function readEvolution(root) {
   const view = readEvolutionHistory(root);
+  view.requests=[];
+  const requestsFile=path.join(addon(root),'delivery-requests.js');
+  try { if (fs.existsSync(requestsFile)) view.requests=require(requestsFile).list(root); }
+  catch (error) { view.warnings.push('Unable to read saved delivery requests: '+error.message); }
+  for (const state of view.findings) state.deliveryRequest=view.requests.findLast(request=>request.findingId===state.id &&
+    [state.attempts.at(-1)?.candidateRevision,state.attempts.at(-1)?.reconciliation?.candidateRevision].includes(request.candidate));
   view.progress = require('./trace-evolution-progress').readProgress(root, view.findings);
   return view;
 }
 
 function statusSummary(root) {
   const view = readEvolution(root);
-  const pending = view.pending.map(({state, attempt}) => ({id:state.id, revision:state.revision,
+  const pending = view.pending.filter(({state})=>!['queued','verifying'].includes(state.deliveryRequest?.status)).map(({state, attempt}) => ({id:state.id, revision:state.revision,
     candidateRevision:attempt.candidateRevision, claim:state.claim}));
   return {installed:view.installed, pendingCount:pending.length, pending, warnings:view.warnings};
 }
@@ -105,13 +112,16 @@ function commit(revision, base, localDiff) {
 
 function command(text) { return `<pre class="evolution-command"><code>${esc(text)}</code></pre>`; }
 function section(title, body) { return `<section class="panel evolution-section"><div class="section-head"><h2>${esc(title)}</h2></div>${body}</section>`; }
+function settings(title, body) { return `<details class="panel evolution-settings"><summary>${esc(title)}</summary><div class="evolution-settings-body">${body}</div></details>`; }
 function badge(status) { return `<span class="badge evolution-state" data-state="${esc(status)}">${esc(label(status))}</span>`; }
 function findingLink(state, text = state.claim || state.id) { return `<a href="${esc(url('/finding', {id:state.id}))}">${esc(text)}</a>`; }
 function diffLink(state, attempt) { return `<a href="${esc(url('/evolution/diff', {id:state.id, attempt:attempt.number}))}">Review exact diff</a>`; }
 
 function pendingNotice(view) {
+  const pending=view.pending.filter(({state})=>!['queued','verifying'].includes(state.deliveryRequest?.status));
+  const saved=view.pending.length-pending.length;
   if (!view.pending.length) return '';
-  return `<aside class="evolution-alert" role="status"><strong>${view.pending.length} Evolution ${view.pending.length === 1 ? 'proposal needs' : 'proposals need'} approval.</strong> Review the changes before delivery. <a href="/evolution#proposals">Open proposals</a></aside>`;
+  return `<aside class="evolution-alert" role="status" data-evolution-notice><strong>${pending.length ? `${pending.length} Evolution ${pending.length === 1 ? 'proposal needs' : 'proposals need'} approval.` : 'Your decisions are saved.'}</strong> <span data-evolution-notice-detail>${saved ? `${saved} queued or being verified.` : 'Review the changes before delivery.'}</span> <a href="/evolution#proposals">Open proposals</a></aside>`;
 }
 
 function filesSummary(attempt) {
@@ -177,19 +187,22 @@ function proposal({state, attempt}, base) {
   const valid = ID.test(state.id) && SHA.test(attempt.baseRevision || '') && SHA.test(attempt.candidateRevision || '') && Number.isSafeInteger(state.revision);
   const review = `git diff ${attempt.baseRevision} ${attempt.candidateRevision} --`;
   const approve = `gdli-evolve approve ${state.id} --revision ${state.revision} --candidate ${attempt.candidateRevision} --note "Reviewed this exact change"`;
-  return `<article class="evolution-card" id="${esc(state.id)}"><h3>${findingLink(state,concise(state.claim,100))}</h3>${badge('awaiting-approval')}
+  const request=state.deliveryRequest, saved=request && ['queued','verifying','delivered','completed'].includes(request.status);
+  return `<article class="evolution-card" id="${esc(state.id)}"><div class="evolution-card-head"><h3>${findingLink(state,concise(state.claim,100))}</h3><span data-evolution-approval-label="${esc(state.id)}">${request && saved ? esc(request.status==='queued' ? 'Approval queued' : request.status==='verifying' ? 'Verifying saved approval' : request.message) : badge('awaiting-approval')}</span></div>
     ${approvalSummary(state,attempt)}
+    ${reviewContext.controls(state.id,attempt.number)}
     ${attempt.integration ? `<p class="error">Integration needs attention: ${esc(attempt.integration.note)}</p>` : ''}
     ${attempt.reconciliation ? `<p class="meta">Integrated from the proposal you approved. <a href="${esc(url('/evolution/diff',{id:state.id,attempt:attempt.reconciliation.originalAttempt}))}">View the original reviewed diff</a></p>` : ''}
+    <details class="evolution-candidate-details"><summary>Candidate details and review requirements</summary>
     <p>Candidate ${commit(attempt.candidateRevision, base, url('/evolution/diff',{id:state.id,attempt:attempt.number}))}</p>
     ${reasons.length ? `<ul class="evolution-reasons">${reasons.map(reason => `<li>${esc(reason)}</li>`).join('')}</ul>` : '<p>Human review is required before this candidate can land.</p>'}
-    ${filesSummary(attempt)}<p>${diffLink(state, attempt)} · Base <code>${esc(attempt.baseRevision)}</code></p>
+    ${filesSummary(attempt)}<p>${diffLink(state, attempt)} · Base <code>${esc(attempt.baseRevision)}</code></p></details>
     ${proposalNotes(attempt)}
     ${valid ? `<details><summary>Terminal review and approval</summary>${command(review)}${command(approve)}</details>` : ''}
     ${valid ? `<form data-evolution-action data-id="${esc(state.id)}" data-revision="${state.revision}" data-candidate="${esc(attempt.candidateRevision)}">
       <label>Review note<input name="note" required maxlength="8000" placeholder="What you checked or why you rejected it"></label>
-      <div class="evolution-actions"><button class="button" name="action" value="approve">Approve and deliver</button><button class="button secondary" name="action" value="reject">Reject candidate</button></div>
-      <p role="status" data-evolution-result></p></form>` : '<p class="error">Invalid approval binding. Repair the finding history before approval.</p>'}</article>`;
+      <div class="evolution-actions"><button class="button primary" name="action" value="approve"${saved ? ' disabled' : ''}>Approve and deliver</button><button class="button secondary" name="action" value="reject"${saved ? ' disabled' : ''}>Reject candidate</button></div>
+      <p role="status" data-evolution-result${request && !saved ? ' class="error"' : ''}>${esc(request?.message || '')}</p></form>` : '<p class="error">Invalid approval binding. Repair the finding history before approval.</p>'}</article>`;
 }
 
 function verificationText(attempt, state) {
@@ -220,7 +233,7 @@ function allowances(root, view) {
   if (!fs.existsSync(file)) return '';
   try {
     const budgets = require(file);
-    if (typeof budgets.saveLimits !== 'function') return section('Evaluator allowances','<p>Update Evolution to edit evaluator allowances here.</p>');
+    if (typeof budgets.saveLimits !== 'function') return settings('Evaluator allowances','<p>Update Evolution to edit evaluator allowances here.</p>');
     const {revision} = budgets.configuration(root), limits = budgets.limits(root);
     const fields = [
       ['maxJobsPerDay','Evaluator invocations per day',1,1,undefined],
@@ -233,11 +246,11 @@ function allowances(root, view) {
         <input id="limit-${key}" name="${key}" type="number" min="${1/scale}" step="${scale === 1 ? step : 'any'}"${max ? ` max="${max}"` : ''} data-scale="${scale}" value="${unlimited ? '' : limits[key]/scale}"${unlimited ? ' disabled' : ' required'}>
         <label><input type="checkbox" data-unlimited="${key}"${unlimited ? ' checked' : ''}> Unlimited</label></div>`;
     }).join('');
-    return section('Evaluator allowances', `<p>Daily usage resets at midnight UTC. Changes apply to future evaluator launches; running invocations keep their existing allowance.</p>
+    return settings('Evaluator allowances', `<p>Daily usage resets at midnight UTC. Changes apply to future evaluator launches; running invocations keep their existing allowance.</p>
       <form data-evolution-limits data-revision="${revision}"><div class="evolution-allowance-fields">${fields}</div>
         <p class="meta">Unlimited runtime removes automatic timeouts. Stop still cancels active evaluators. Candidate attempt limits and delivery approval are separate.</p>
         <button class="button" type="submit">Save allowances</button><p role="status" data-evolution-limits-result></p></form>`);
-  } catch (error) { return section('Evaluator allowances',`<p class="error">${esc(error.message)}</p>`); }
+  } catch (error) { return settings('Evaluator allowances',`<p class="error">${esc(error.message)}</p>`); }
 }
 
 function evolutionPage(root, view = readEvolution(root), progress) {
@@ -245,28 +258,30 @@ function evolutionPage(root, view = readEvolution(root), progress) {
   let body = `<div class="page-head"><div><h1>Evolution</h1><p class="meta">Review waiting proposals and every change delivered by Evolution.</p></div></div>`;
   body += pendingNotice(view);
   body += progress?.details() || '';
-  body += allowances(root,view);
+  let configuration = require('./trace-dashboard-evaluator-settings').render(root)+allowances(root,view);
   if (!view.installed) body += '<p class="notice">GDLI Evolution is not installed in this project. Core playtesting and trace review remain available.</p>';
   if (view.warnings.length) body += section('History warnings', view.warnings.map(w => `<p class="error">${esc(w)}</p>`).join(''));
   const policyFile = path.join(addon(root), 'policy.js');
   if (fs.existsSync(policyFile)) {
     try {
       const policy = require(policyFile).readPolicy(root);
-      body += `<details class="evolution-policy"><summary>Delivery policy: ${policy.mode === 'review' ? 'approval for every candidate' : 'automatic within configured scope'}</summary>
+      configuration += `<details class="panel evolution-settings evolution-policy"><summary>Delivery policy: ${policy.mode === 'review' ? 'approval for every candidate' : 'automatic within configured scope'}</summary>
         <p>Changes outside this scope and changes to protected controller or execution policy files require approval.</p>
         <ul>${policy.automaticPaths.map(file => `<li><code>${esc(file)}</code></li>`).join('')}</ul></details>`;
-    } catch (error) { body += `<p class="error">Delivery policy needs attention: ${esc(error.message)}</p>`; }
+    } catch (error) { configuration += `<p class="error">Delivery policy needs attention: ${esc(error.message)}</p>`; }
   }
-  body += `<div id="proposals">${section('Waiting for approval', view.pending.map(row => proposal(row, base)).join('') || '<p class="empty">No proposals are waiting for approval.</p>')}</div>`;
-  const changes = view.changes.map(({state, attempt}) => `<article class="evolution-card"><h3>${findingLink(state)}</h3>${badge(attempt.status)}
+  body += `<div id="proposals">${section('Proposals', view.pending.map(row => proposal(row, base)).join('') || '<p class="empty">No proposals are waiting for approval.</p>')}</div>`;
+  const changes = view.changes.map(({state, attempt}) => `<article class="evolution-card"><div class="evolution-card-head"><h3>${findingLink(state,concise(state.claim,150))}</h3>${badge(attempt.status)}</div>
+    ${reviewContext.controls(state.id,attempt.number)}
     <p>${timeLabel(attempt.landedAt)} UTC · Attempt ${esc(attempt.number)} · ${attempt.approval ? 'Human approved' : 'Automatic delivery'}</p>
     <p>Delivered commit ${commit(attempt.projectRevision, base, url('/evolution/diff',{id:state.id,attempt:attempt.number}))}</p><p>${diffLink(state, attempt)}</p>${filesSummary(attempt)}
-    ${verificationText(attempt, state)}${command('git show ' + attempt.projectRevision + ' --')}
+    ${verificationText(attempt, state)}<details><summary>Inspect delivered commit in terminal</summary>${command('git show ' + attempt.projectRevision + ' --')}</details>
     <details><summary>Recorded prediction</summary><pre>${esc(JSON.stringify(attempt.prediction, null, 2))}</pre></details></article>`).join('');
   body += section('Delivered changes', '<p class="meta">Commits are delivered locally. A remote commit link works after that commit has been pushed. Use the git command to inspect local commits.</p>' +
     (changes || '<p class="empty">Evolution has not delivered any changes.</p>'));
   const active = view.findings.filter(f => !['awaiting-approval','watching','satisfied','target-met','suspected-regression','drifted'].includes(f.status));
   if (!progress) body += section('Other findings', active.map(state => `<p id="${esc(state.id)}">${findingLink(state)} · ${badge(state.status)}</p>`).join('') || '<p class="empty">No other findings.</p>');
+  body += configuration;
   return {title:'Evolution', body};
 }
 
@@ -296,10 +311,20 @@ async function action(root, body) {
   }
   const file = path.join(addon(root), 'worker.js');
   if (!fs.existsSync(file)) throw Object.assign(new Error('Install the matching GDLI Evolution add-on.'), {statusCode:409});
+  const requestsFile=path.join(addon(root),'delivery-requests.js');
+  if (fs.existsSync(requestsFile)) {
+    try { return {job:'decision-saved',request:await require(requestsFile).enqueue(root,{...body,note:body.note.trim()})}; }
+    catch (error) { throw Object.assign(new Error(error.message),{statusCode:409}); }
+  }
   const worker = require(file);
   if (typeof worker[body.action] !== 'function') throw Object.assign(new Error('Update GDLI Evolution to use proposal approvals.'), {statusCode:409});
   try { return await worker[body.action](root, body.id, {revision:body.revision, candidate:body.candidate, note:body.note.trim()}); }
   catch (error) { throw Object.assign(new Error(error.message), {statusCode:409}); }
+}
+
+async function resumeRequests(root) {
+  const file=path.join(addon(root),'delivery-requests.js');
+  if (fs.existsSync(file)) await require(file).start(root);
 }
 
 async function saveAllowances(root, input) {
@@ -310,4 +335,4 @@ async function saveAllowances(root, input) {
   return budgets.saveLimits(root,input);
 }
 
-module.exports = {readEvolution, statusSummary, remoteBase, pendingNotice, evolutionPage, diffPage, action, saveAllowances};
+module.exports = {readEvolution, statusSummary, remoteBase, pendingNotice, evolutionPage, diffPage, action, saveAllowances, resumeRequests};

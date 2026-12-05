@@ -4,6 +4,7 @@ const {aliasFor} = require('./trace-alias');
 const {labelFor} = require('./trace-harness');
 const {excerptLabel, callCount} = require('./trace-report');
 const {esc, url, pager, burstTable, timeLabel} = require('./trace-dashboard-ui');
+const reviewContext = require('./trace-dashboard-context');
 
 function link(path, params, label) {
   return `<a href="${esc(url(path, params))}">${esc(label)}</a>`;
@@ -28,22 +29,24 @@ function findingsTable(items, empty, progress) {
   ]), empty);
 }
 
-function reviewsIndex(root, q, progress) {
-  const tab = q.tab || 'packets';
+function reviewsIndex(root, q, progress, evolutionView) {
+  const tab = q.tab || 'findings';
   if (!['packets', 'findings'].includes(tab)) throw Object.assign(new Error('Choose packets or findings.'), {statusCode: 400});
-  const navigation = ['packets', 'findings'].map(key =>
-    `<a href="${esc(url('/reviews', {tab: key}))}"${key === tab ? ' aria-current="page"' : ''}>${key === 'packets' ? 'Packets' : 'Findings'}</a>`).join('');
+  const navigation = ['findings','packets'].map(key =>
+    `<a href="${esc(url('/reviews', {tab: key}))}"${key === tab ? ' aria-current="page"' : ''}>${key === 'packets' ? 'All packets' : 'By finding'}</a>`).join('');
   let body = `<div class="page-head"><h1>Reviews</h1></div><nav class="tabs" aria-label="Review type">${navigation}</nav>`;
   const range = {offset: q.offset, limit: q.rows};
   let page, contents;
   if (tab === 'findings') {
     page = findingPage(root, {...range, packetId: q.packet});
     const scope = q.packet ? `<p class="meta">Citing packet ${link('/packet', {id: q.packet}, aliasFor(q.packet))}</p>` : '';
-    contents = scope + findingsTable(page.items, q.packet ? 'No findings cite this packet.' : 'No findings recorded yet.', progress);
+    const allHeaders=findingPage(root,{}).items;
+    contents = scope + require('./trace-dashboard-review-groups').render(root,page,allHeaders,
+      evolutionView || require('./trace-dashboard-evolution').readEvolution(root),progress);
   } else {
     page = packetPage(root, range);
-    contents = table(['Packet', 'Calls', 'Review', 'Prepared (UTC)'], page.items.map(p => [
-      link('/packet', {id: p.id}, p.alias), esc(p.calls), progress ? progress.packetStatus(p) : p.finished ? 'Reviewed' : 'Open', timeLabel(p.at),
+    contents = table(['Packet','Kind', 'Calls', 'Review', 'Prepared (UTC)'], page.items.map(p => [
+      link('/packet', {id: p.id}, p.alias),p.source==='experiment' ? 'Experiment' : p.source==='development' ? 'Development evidence' : esc(p.source), esc(p.calls), progress ? progress.packetStatus(p) : p.finished ? 'Reviewed' : 'Open', timeLabel(p.at),
     ]), 'No evidence packets on this page. Prepare one with gdli traces prepare.');
   }
   const pagination = pager('/reviews', q, page.matched, page.items.length, tab);
@@ -58,7 +61,9 @@ function packetDetail(root, q, queries, progress) {
   let body = `<nav class="breadcrumbs" aria-label="Breadcrumb">${link('/reviews', {tab: 'packets'}, 'Reviews')} / Packet</nav>
     <div class="page-head"><div><h1>${esc(title)}</h1><p class="meta">${timeLabel(packet.at)} UTC · ${esc(callCount(packet.calls))} · ${isFinished(root, packet) ? 'Reviewed' : 'Open'}</p>
     ${packet.feature ? `<p>${esc(packet.feature)}</p>` : ''}</div></div>`;
+  body += reviewContext.controls(packet.id);
   const members = burstTable(bursts, {packet: packet.id});
+  if (packet.execution) body+=`<p class="meta">Evaluator: ${require('./trace-dashboard-review-groups').evaluator(packet.execution)}</p>`;
   const related = findingPage(root, {packetId: packet.id, limit: 5});
   body += progress?.packetDetail({...packet, finished:isFinished(root, packet)}, related.items.map(f => f.id)) || '';
   body += section('Frozen bursts', members + pager('/packet', {id: packet.id, offset: q.offset, rows: q.rows}, matched, bursts.length, 'bursts'));
@@ -89,6 +94,7 @@ function findingDetail(root, q, progress) {
   const title = aliasFor(f.id);
   let body = `<nav class="breadcrumbs" aria-label="Breadcrumb">${link('/reviews', {tab: 'findings'}, 'Reviews')} / Finding</nav>
     <div class="page-head"><div><h1>${esc(title)}</h1><p class="meta">${timeLabel(f.at)} UTC${f.by ? ' · ' + esc(f.by) : ''}</p></div></div>`;
+  body += reviewContext.controls(f.id);
   body += progress?.findingDetail(f.id) || '';
   body += section('Original claim', `<p class="review-text">${esc(f.claim)}</p>${f.note ? `<p class="review-text">${esc(f.note)}</p>` : ''}${citations(f)}${savedExcerpts(f, f.packetId)}`);
   if (f.warnings?.length) body += `<p class="meta">${f.warnings.map(esc).join(' · ')}</p>`;
@@ -99,9 +105,9 @@ function findingDetail(root, q, progress) {
   return {title, body};
 }
 
-function reviewPage(root, pathname, query, queries, progress) {
+function reviewPage(root, pathname, query, queries, progress, evolutionView) {
   const q = {offset: 0, rows: 50, ...query};
-  if (pathname === '/reviews') return reviewsIndex(root, q, progress);
+  if (pathname === '/reviews') return reviewsIndex(root, q, progress, evolutionView);
   if (!q.id) throw Object.assign(new Error('Select a packet or finding.'), {statusCode: 400});
   if (pathname === '/packet') return packetDetail(root, q, queries, progress);
   if (pathname === '/finding') return findingDetail(root, q, progress);

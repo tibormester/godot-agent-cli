@@ -61,11 +61,13 @@ function preserve(root, workRoot, jobKey) {
     ...(b.metadata.some(m => m.model || m.reasoning || m.variant) && {metadata:b.metadata})}));
   // Content addressing also covers interrupted starts that later finish and
   // renewed evaluator runs under the same durable job key.
-  const hash = createHash('sha256').update(JSON.stringify([jobKey, events, groups])).digest('hex');
+  const executionFile=path.join(root,'.gdli/evolution/jobs',jobKey,'invocation.json');
+  const execution=fs.existsSync(executionFile) ? archive.read(executionFile) : undefined;
+  const hash = createHash('sha256').update(JSON.stringify([jobKey, events, groups,...(execution ? [execution] : [])])).digest('hex');
   const id = 'E-' + [hash.slice(0,8), hash.slice(8,12), hash.slice(12,16), hash.slice(16,20), hash.slice(20,32)].join('-');
   if (previous?.id === id && archive.isFinished(root, previous)) return references(previous);
   const packet = {schema:1, id, at:new Date().toISOString(), source:'experiment', evolutionJob:jobKey,
-    feature:'Evolution ' + jobKey, events, bursts:groups};
+    feature:'Evolution ' + jobKey, events, bursts:groups,...(execution && {execution})};
   publishPacket(root, packet);
   const citation = references(packet);
   writeJSON(journal, citation);
