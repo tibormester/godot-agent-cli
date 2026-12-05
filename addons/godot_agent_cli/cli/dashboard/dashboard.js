@@ -87,6 +87,7 @@
       document.title = doc.title;
       if (form) {
         replaceResults(main, next, form, values);
+        document.dispatchEvent(new Event('gdli:navigation'));
         // Version belongs to the retrieved grouping, even if it changed while the user waited.
         const version = form.elements.namedItem('version')?.value;
         if (version) {
@@ -103,6 +104,7 @@
         window.gdliControls.copyCommandPicker(currentPicker, nextPicker);
       }
       main.replaceWith(next);
+      document.dispatchEvent(new Event('gdli:navigation'));
       document.querySelector('.primary-nav').replaceWith(doc.querySelector('.primary-nav'));
       initializeFilters(next);
       window.gdliControls.enhance(next);

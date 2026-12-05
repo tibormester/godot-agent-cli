@@ -20,45 +20,49 @@ function table(columns, rows, empty) {
   return `<div class="table-scroll"><table class="data-table"><thead><tr>${headers}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
-function findingsTable(items, empty) {
-  return table(['Finding', 'Latest entry', 'Updated (UTC)'], items.map(f => [
+function findingsTable(items, empty, progress) {
+  return table(['Finding', ...(progress ? ['Evolution'] : []), 'Latest entry', 'Updated (UTC)'], items.map(f => [
     link('/finding', {id: f.id}, f.claim),
+    ...(progress ? [progress.findingStatus(f.id)] : []),
     esc(f.latestKind || 'Original claim'), timeLabel(f.at),
   ]), empty);
 }
 
-function reviewsIndex(root, q) {
+function reviewsIndex(root, q, progress) {
   const tab = q.tab || 'packets';
   if (!['packets', 'findings'].includes(tab)) throw Object.assign(new Error('Choose packets or findings.'), {statusCode: 400});
   const navigation = ['packets', 'findings'].map(key =>
     `<a href="${esc(url('/reviews', {tab: key}))}"${key === tab ? ' aria-current="page"' : ''}>${key === 'packets' ? 'Packets' : 'Findings'}</a>`).join('');
   let body = `<div class="page-head"><h1>Reviews</h1></div><nav class="tabs" aria-label="Review type">${navigation}</nav>`;
   const range = {offset: q.offset, limit: q.rows};
-  let page;
+  let page, contents;
   if (tab === 'findings') {
     page = findingPage(root, {...range, packetId: q.packet});
     const scope = q.packet ? `<p class="meta">Citing packet ${link('/packet', {id: q.packet}, aliasFor(q.packet))}</p>` : '';
-    body += section('Findings', scope + findingsTable(page.items, q.packet ? 'No findings cite this packet.' : 'No findings recorded yet.'));
+    contents = scope + findingsTable(page.items, q.packet ? 'No findings cite this packet.' : 'No findings recorded yet.', progress);
   } else {
     page = packetPage(root, range);
-    body += section('Evidence packets', table(['Packet', 'Calls', 'Review', 'Prepared (UTC)'], page.items.map(p => [
-      link('/packet', {id: p.id}, p.alias), esc(p.calls), p.finished ? 'Reviewed' : 'Open', timeLabel(p.at),
-    ]), 'No evidence packets on this page. Prepare one with gdli traces prepare.'));
+    contents = table(['Packet', 'Calls', 'Review', 'Prepared (UTC)'], page.items.map(p => [
+      link('/packet', {id: p.id}, p.alias), esc(p.calls), progress ? progress.packetStatus(p) : p.finished ? 'Reviewed' : 'Open', timeLabel(p.at),
+    ]), 'No evidence packets on this page. Prepare one with gdli traces prepare.');
   }
-  body += pager('/reviews', q, page.matched, page.items.length, tab);
+  const pagination = pager('/reviews', q, page.matched, page.items.length, tab);
+  body += progress ? progress.reviewList(tab, contents + pagination) :
+    section(tab === 'packets' ? 'Evidence packets' : 'Findings', contents) + pagination;
   return {title: 'Reviews', body};
 }
 
-function packetDetail(root, q, queries) {
+function packetDetail(root, q, queries, progress) {
   const {packet, matched, bursts} = queries.list({packet: q.id, offset: q.offset, rows: q.rows, refresh: q.refresh});
   const title = aliasFor(packet.id);
   let body = `<nav class="breadcrumbs" aria-label="Breadcrumb">${link('/reviews', {tab: 'packets'}, 'Reviews')} / Packet</nav>
     <div class="page-head"><div><h1>${esc(title)}</h1><p class="meta">${timeLabel(packet.at)} UTC · ${esc(callCount(packet.calls))} · ${isFinished(root, packet) ? 'Reviewed' : 'Open'}</p>
     ${packet.feature ? `<p>${esc(packet.feature)}</p>` : ''}</div></div>`;
   const members = burstTable(bursts, {packet: packet.id});
-  body += section('Frozen bursts', members + pager('/packet', {id: packet.id, offset: q.offset, rows: q.rows}, matched, bursts.length, 'bursts'));
   const related = findingPage(root, {packetId: packet.id, limit: 5});
-  body += section('Citing findings', findingsTable(related.items, 'No findings cite this packet.') +
+  body += progress?.packetDetail({...packet, finished:isFinished(root, packet)}, related.items.map(f => f.id)) || '';
+  body += section('Frozen bursts', members + pager('/packet', {id: packet.id, offset: q.offset, rows: q.rows}, matched, bursts.length, 'bursts'));
+  body += section('Citing findings', findingsTable(related.items, 'No findings cite this packet.', progress) +
     (related.matched > related.items.length ? `<p>${link('/reviews', {tab: 'findings', packet: packet.id}, 'View all ' + related.matched + ' findings')}</p>` : ''));
   return {title, body};
 }
@@ -80,11 +84,12 @@ function savedExcerpts(entry, packetId) {
   }).join('');
 }
 
-function findingDetail(root, q) {
+function findingDetail(root, q, progress) {
   const f = finding(root, q.id);
   const title = aliasFor(f.id);
   let body = `<nav class="breadcrumbs" aria-label="Breadcrumb">${link('/reviews', {tab: 'findings'}, 'Reviews')} / Finding</nav>
     <div class="page-head"><div><h1>${esc(title)}</h1><p class="meta">${timeLabel(f.at)} UTC${f.by ? ' · ' + esc(f.by) : ''}</p></div></div>`;
+  body += progress?.findingDetail(f.id) || '';
   body += section('Original claim', `<p class="review-text">${esc(f.claim)}</p>${f.note ? `<p class="review-text">${esc(f.note)}</p>` : ''}${citations(f)}${savedExcerpts(f, f.packetId)}`);
   if (f.warnings?.length) body += `<p class="meta">${f.warnings.map(esc).join(' · ')}</p>`;
   const revisions = f.revisions.map(r => `<article><h3>${esc([r.kind, r.verdict || r.disposition].filter(Boolean).join(' · '))}</h3>
@@ -94,12 +99,12 @@ function findingDetail(root, q) {
   return {title, body};
 }
 
-function reviewPage(root, pathname, query, queries) {
+function reviewPage(root, pathname, query, queries, progress) {
   const q = {offset: 0, rows: 50, ...query};
-  if (pathname === '/reviews') return reviewsIndex(root, q);
+  if (pathname === '/reviews') return reviewsIndex(root, q, progress);
   if (!q.id) throw Object.assign(new Error('Select a packet or finding.'), {statusCode: 400});
-  if (pathname === '/packet') return packetDetail(root, q, queries);
-  if (pathname === '/finding') return findingDetail(root, q);
+  if (pathname === '/packet') return packetDetail(root, q, queries, progress);
+  if (pathname === '/finding') return findingDetail(root, q, progress);
   throw Object.assign(new Error('Unknown review page.'), {statusCode: 404});
 }
 

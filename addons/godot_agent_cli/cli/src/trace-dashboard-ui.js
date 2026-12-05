@@ -115,7 +115,7 @@ function traceFilters(path, q, range) {
     </form>`;
 }
 
-function overviewPage(data, status, q) {
+function overviewPage(data, status, q, evolutionProgress = '') {
   const scope = liveScope(q);
   const totalErrorUrl = data.errorBurst ? url('/burst', {...scope, id:data.errorBurst, outcome:'error'}) : url('/bursts', {...scope, outcome:'error'});
   const browse = esc(url('/bursts', scope));
@@ -128,7 +128,7 @@ function overviewPage(data, status, q) {
       <div class="capture-counts"><span><strong>${data.calls.toLocaleString('en-US')}</strong> Recorded calls</span>
         <a href="${browse}"><strong>${data.total.toLocaleString('en-US')}</strong> Bursts</a>
         <a href="${esc(totalErrorUrl)}"><strong class="${data.errors ? 'error' : ''}">${data.errors.toLocaleString('en-US')}</strong> Failed calls</a></div>
-    </section></div>${traceFilters('/', q, data.range)}
+    </section></div>${evolutionProgress}${traceFilters('/', q, data.range)}
     <section class="panel" data-filter-results><div class="section-head"><h2>Recent sessions</h2><a href="${esc(url('/sessions', scope))}">Browse sessions</a></div>${sessionTable(data.sessions?.sessions || [], scope)}</section>`;
 }
 

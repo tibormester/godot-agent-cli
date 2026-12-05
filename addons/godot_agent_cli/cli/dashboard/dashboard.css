@@ -360,6 +360,21 @@ body:has(.terminal.is-open) main { padding-bottom: max(5rem, min(31vh, 24rem)); 
 }
 
 /* Compact chat context, with independent disclosure for each stretch and message. */
+.evolution-progress { margin-block: 1rem; }
+.evolution-current, .evolution-totals { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1.2rem; }
+.evolution-progress-badge { white-space: normal; line-height: 1.5; }
+.evolution-progress-badge.is-active { color: var(--accent); }
+.evolution-progress-badge.is-active::before { content: '●'; margin-right: .4rem; }
+.evolution-totals { font-size: .88rem; }
+.evolution-refresh-note { margin-bottom: 0; font-size: .78rem; }
+.evolution-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem 1.5rem; }
+.evolution-facts dt { color: var(--muted); font-size: .82rem; }
+.evolution-facts dd { margin: .2rem 0 0; overflow-wrap: anywhere; }
+.evolution-work-list { list-style: none; padding: 0; }
+.evolution-work-list > li { padding: .65rem 0; border-bottom: 1px solid var(--line); }
+.evolution-work-list p { margin: .3rem 0; }
+[data-evolution-stale] .evolution-progress-badge { opacity: .7; }
+@media (max-width: 600px) { .evolution-facts { grid-template-columns: 1fr; } }
 .session-heading { margin-bottom: .4rem; }
 .session-heading .meta { margin-bottom: 0; }
 .session-tools { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin: .7rem 0; font-size: .85rem; }

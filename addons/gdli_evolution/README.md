@@ -48,6 +48,8 @@ node addons/gdli_evolution/cli.js status
 
 Use a finding ID from that output to inspect its current state and full attempt history.
 
+The dashboard's **Overview** also shows the current stage and next eligible check. Open **Evolution → Current progress** for active work, queued findings, retry reasons and evaluator usage. Packet and finding pages show their related review, proposal and monitoring status. These regions refresh every five seconds while the page is visible. Reading progress does not start jobs or change finding history.
+
 ```sh
 node addons/gdli_evolution/cli.js status F-ID
 node addons/gdli_evolution/cli.js history F-ID

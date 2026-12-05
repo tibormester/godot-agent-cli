@@ -91,7 +91,8 @@ async function evaluate(job, runner, jobDir, context = {}) {
       });
       if (root && child.pid) {
         activeFile = path.join(controls.folder(root), 'running', randomUUID() + '.json');
-        writeJSON(activeFile, {owner:process.pid,pid:child.pid,generation,stage:job.stage,at:new Date().toISOString()});
+        writeJSON(activeFile, {owner:process.pid,pid:child.pid,generation,stage:job.stage,at:new Date().toISOString(),
+          jobId:path.basename(jobDir), findingId:job.findingId, packetId:job.packet?.id});
       }
     };
     if (root) await controls.withDeliveryFence(root,generation,launch); else launch();

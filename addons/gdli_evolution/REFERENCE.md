@@ -104,6 +104,8 @@ Every prediction uses completed ordinary development calls matching its filters.
 
 The checker submits the finding revision it reviewed. A correction and a landing share a short lock so a stale checker has to start over. A landing intent is written before Git fast-forwards the branch. If the worker exits between Git delivery and the receipt, the next read checks ancestry on the recorded branch and recovers the landing. Keep the project's `.gdli/` directory across restarts to retain its evidence and attempt history.
 
+The dashboard reads execution receipts without deleting stale ones or invoking lifecycle recovery. New receipts include the stage, job ID, finding ID and source packet ID, so active work can link to its evidence. Older receipts can still show the stage but may lack a per-finding link. Exited or revoked executions are not presented as running. Overview, Evolution and related packet/finding status regions refresh every five seconds while visible; these reads never start workers or approve changes.
+
 ## Runner configuration
 
 Optional settings live in `.gdli/evolution/config.json`. Unspecified intake settings inherit GDLI's defaults of 30 standalone bursts, 30 attributed bursts across three chats, or the same error across three chats.

@@ -330,7 +330,8 @@ async function tick(root, {generation} = {}) {
     try {
       controls.assertActive(root, context.generation);
       const result = await cycle(root, context);
-      writeJSON(file, {at:new Date().toISOString(), job:result.job, jobId:result.jobId, findingId:result.findingId, reason:result.reason});
+      writeJSON(file, {at:new Date().toISOString(), job:result.job, jobId:result.jobId, findingId:result.findingId,
+        packetId:result.packetId, findings:result.findings, reason:result.reason});
       return result;
     } catch (error) {
       if (error.code === 'EVOLUTION_CANCELLED') {

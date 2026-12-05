@@ -19,7 +19,7 @@ const folder = root => path.join(root, '.gdli', 'evolution');
 const label = status => labels[status] || status || 'Unknown';
 
 // Reading the dashboard must never recover a landing or mutate finding history.
-function readEvolution(root) {
+function readEvolutionHistory(root) {
   const view = {installed:fs.existsSync(path.join(addon(root), 'lifecycle.js')), findings:[], pending:[], changes:[], warnings:[]};
   const dir = path.join(folder(root), 'findings');
   let ids;
@@ -51,6 +51,12 @@ function readEvolution(root) {
     } catch (error) { view.warnings.push(id + ': ' + error.message); }
   }
   view.changes.sort((a, b) => Date.parse(b.attempt.landedAt) - Date.parse(a.attempt.landedAt));
+  return view;
+}
+
+function readEvolution(root) {
+  const view = readEvolutionHistory(root);
+  view.progress = require('./trace-evolution-progress').readProgress(root, view.findings);
   return view;
 }
 
@@ -146,10 +152,11 @@ function verificationText(attempt, state) {
   return messages.map(text => `<p class="meta">${esc(text)}</p>`).join('');
 }
 
-function evolutionPage(root, view = readEvolution(root)) {
+function evolutionPage(root, view = readEvolution(root), progress) {
   const base = commitBase(root);
   let body = `<div class="page-head"><div><h1>Evolution</h1><p class="meta">Review waiting proposals and every change delivered by Evolution.</p></div></div>`;
   body += pendingNotice(view);
+  body += progress?.details() || '';
   if (!view.installed) body += '<p class="notice">GDLI Evolution is not installed in this project. Core playtesting and trace review remain available.</p>';
   if (view.warnings.length) body += section('History warnings', view.warnings.map(w => `<p class="error">${esc(w)}</p>`).join(''));
   const policyFile = path.join(addon(root), 'policy.js');
@@ -170,7 +177,7 @@ function evolutionPage(root, view = readEvolution(root)) {
   body += section('Delivered changes', '<p class="meta">Commits are delivered locally. A remote commit link works after that commit has been pushed. Use the git command to inspect local commits.</p>' +
     (changes || '<p class="empty">Evolution has not delivered any changes.</p>'));
   const active = view.findings.filter(f => !['awaiting-approval','watching','satisfied','target-met','suspected-regression','drifted'].includes(f.status));
-  body += section('Other findings', active.map(state => `<p>${findingLink(state)} · ${badge(state.status)}</p>`).join('') || '<p class="empty">No other findings.</p>');
+  if (!progress) body += section('Other findings', active.map(state => `<p id="${esc(state.id)}">${findingLink(state)} · ${badge(state.status)}</p>`).join('') || '<p class="empty">No other findings.</p>');
   return {title:'Evolution', body};
 }
 

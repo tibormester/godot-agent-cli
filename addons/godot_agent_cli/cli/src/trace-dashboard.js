@@ -6,6 +6,7 @@ const {createQueries} = require('./trace-dashboard-query');
 const ui = require('./trace-dashboard-ui');
 const {reviewPage} = require('./trace-dashboard-reviews');
 const evolution = require('./trace-dashboard-evolution');
+const {createProgress} = require('./trace-dashboard-progress');
 const {createDashboardDocs} = require('./trace-dashboard-docs');
 const {documentationPage, terminal} = require('./trace-dashboard-docs-ui');
 const {createShell} = require('./trace-dashboard-shell');
@@ -219,9 +220,11 @@ async function startDashboard(root, {port} = {}) {
         return;
       }
       let title, body;
+      const evolutionView = evolution.readEvolution(root);
+      const progress = createProgress(root, evolutionView);
       if (route === '/') {
         title = 'Overview';
-        body = ui.overviewPage({...queries.overview(q), sessions:queries.sessions({...q, rows:8, offset:0})}, {...status(root), errors:diagnostics.issues(root)}, q);
+        body = ui.overviewPage({...queries.overview(q), sessions:queries.sessions({...q, rows:8, offset:0})}, {...status(root), errors:diagnostics.issues(root)}, q, progress.overview());
       } else if (route === '/sessions' || route === '/session') {
         active = 'Sessions';
         if (route === '/sessions') {
@@ -248,13 +251,16 @@ async function startDashboard(root, {port} = {}) {
         ({title, body} = await documentationPage(docs, q));
       } else if (route === '/evolution' || route === '/evolution/diff') {
         active = 'Evolution';
-        ({title, body} = route === '/evolution' ? evolution.evolutionPage(root) : evolution.diffPage(root, q));
+        ({title, body} = route === '/evolution' ? evolution.evolutionPage(root, evolutionView, progress) : evolution.diffPage(root, q));
       } else {
         active = 'Reviews';
-        ({title, body} = await reviewPage(root, route, q, queries));
+        ({title, body} = await reviewPage(root, route, q, queries, progress));
       }
+      // Refresh only status regions. Approval forms, filters and reading position
+      // remain owned by the user; a status read never executes a worker action.
+      if (req.headers['x-gdli-evolution-status'] === '1') return send(200, 'application/json', JSON.stringify({fragments:progress.fragments}));
       const embedded = route === '/burst' && q.embed;
-      if (!embedded && active !== 'Evolution') body = evolution.pendingNotice(evolution.readEvolution(root)) + body;
+      if (!embedded && active !== 'Evolution') body = evolution.pendingNotice(evolutionView) + body;
       send(200, 'text/html', ui.layout({project, title, active, body, consolePanel, embedded}));
     } catch (error) {
       if (res.headersSent || res.destroyed) return;

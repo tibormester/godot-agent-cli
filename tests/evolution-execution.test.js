@@ -37,6 +37,22 @@ test('cached evaluator responses do not spend again, failures count, and daily i
   assert.deepEqual(controls.running(p.root),[]);
 });
 
+test('active evaluator receipts link their stage to the exact finding and evidence packet', async t => {
+  const p=fixture(t,"process.stdin.resume();process.stdin.on('end',()=>setTimeout(()=>console.log('{}'),180));");
+  const findingId='F-'+require('node:crypto').randomUUID(), packetId='E-'+require('node:crypto').randomUUID();
+  const jobDir=path.join(p.root,'.gdli/evolution/jobs',findingId+'-cycle-1-acceptance');
+  const job=evaluate({stage:'acceptance',cwd:p.root,findingId,packet:{id:packetId}},
+    {command:process.execPath,args:[path.join(p.root,'runner.cjs')]},jobDir,{root:p.root,generation:0});
+  await until(()=>controls.running(p.root).length===1);
+  const receipt=controls.running(p.root)[0];
+  assert.equal(receipt.findingId,findingId);
+  assert.equal(receipt.packetId,packetId);
+  assert.equal(receipt.jobId,path.basename(jobDir));
+  assert.equal(receipt.stage,'acceptance');
+  await job;
+  assert.deepEqual(controls.running(p.root),[]);
+});
+
 test('runtime limits terminate the evaluator and count failed invocations', async t => {
   const p=fixture(t,'process.stdin.resume();setInterval(()=>{},1000);',{evaluatorTimeoutMs:180,maxJobsPerDay:1});
   await assert.rejects(p.run(),/runtime limit/);
