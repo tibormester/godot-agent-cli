@@ -22,6 +22,7 @@ func register_into(server) -> void:
 		"target": "auto", "async": true,
 		"args": [
 			{"name": "--out", "type": "string", "required": false, "default": "", "help": "client writes the image here"},
+			{"name": "--path", "type": "string", "required": false, "default": "", "help": "alias for --out"},
 			{"name": "--format", "type": "string", "required": false, "default": "webp", "help": "webp|png"},
 		],
 	})

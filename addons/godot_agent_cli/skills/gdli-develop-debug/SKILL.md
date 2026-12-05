@@ -17,6 +17,7 @@ When tracing a run, put its purpose on the first command, e.g. `gdli --intent "F
 | Work in the editor | `gdli launch --editor`. Use `gdli launch --in-editor` to play its current scene. |
 | Target an existing process | Add `--game` or `--editor`. For auto-targeted commands the client prefers a running game, then the editor. Input targets the game. File operations and `scene save` target the editor. |
 | Compile-check project scripts | `gdli check` uses a running server when available or invokes headless Godot. |
+| Read the engine's own console output | `gdli logs [--tail <n>]` (default 50 lines) — the spawned Godot process's stdout/stderr, not GDLI's command log. Auto-routes like other commands. |
 | End a session | `gdli kill --game` or `gdli kill --editor` stops the corresponding GDLI-managed process on Windows. Use `gdli kill --in-editor` to stop a game launched through the editor. |
 
 When a command needs a server, GDLI can start Godot. Set `GODOT_BIN` or pass `--godot <path>` to select the executable. Bare `gdli eval` with code uses a temporary headless game when no server is available. Pass `--headless` on another server command to request a headless run when both processes are offline.

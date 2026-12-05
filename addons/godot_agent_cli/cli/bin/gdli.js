@@ -290,7 +290,8 @@ function extractFlagValue(tokens, flag) {
 }
 
 function saveScreenshot(tokens, res, opts) {
-  const out = extractFlagValue(tokens, '--out');
+  // --path is a plain synonym for --out, kept for agents that guess that name.
+  const out = extractFlagValue(tokens, '--out') || extractFlagValue(tokens, '--path');
   const { format, width, height, b64 } = res.data;
   const dest = out || path.resolve(process.cwd(), `gdli-screenshot.${format}`);
   fs.writeFileSync(dest, Buffer.from(b64, 'base64'));
@@ -345,6 +346,30 @@ async function handleCheck(opts) {
     process.stdout.write(lines.join('\n') + '\n');
   }
   return 1;
+}
+
+// Recent stdout/stderr from the spawned Godot process: auto-routes like every other verb
+// (running game, else the editor, else whichever log is newest) since this reads a local
+// file and never talks to the TCP server.
+async function handleLogs(rest, opts) {
+  let tail;
+  if (rest.length) {
+    if (rest[0] !== '--tail' || rest.length > 2) {
+      emitErr('client_error', `logs: unexpected argument '${rest[0]}'`, opts);
+      return 1;
+    }
+    const value = rest[1];
+    if (!/^\d+$/.test(value || '') || Number(value) < 1) {
+      emitErr('client_error', '--tail expects a positive integer', opts);
+      return 1;
+    }
+    tail = Number(value);
+  }
+  note('local', opts.editor ? 'editor' : opts.game ? 'game' : 'auto');
+  const r = await launch.logs({ ...opts, tail });
+  if (r.ok === false) { emitErr('logs_failed', r.line, opts); return 1; }
+  fmt.printLine(r.line, opts.json, { mode: r.mode, path: r.path, lines: r.lines });
+  return 0;
 }
 
 async function handleServerVerb(rest, opts) {
@@ -439,6 +464,7 @@ async function main() {
     return 0;
   }
   if (head === 'check') return handleCheck(opts);
+  if (head === 'logs') return handleLogs(rest.slice(1), opts);
   if (head === 'kill') {
     note('local', opts.inEditor ? 'editor' : opts.all ? 'both' : opts.editor ? 'editor' : opts.game ? 'game' : 'both');
     if (opts.all) opts.game = opts.editor = false;

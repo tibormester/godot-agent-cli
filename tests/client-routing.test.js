@@ -120,6 +120,22 @@ test('screenshot --diff --data includes the saved file details', async (t) => {
   assert.deepEqual(await fs.readFile(dest), bytes);
 });
 
+test('screenshot --path is accepted as a synonym for --out', async (t) => {
+  const bytes = Buffer.from('path alias fixture');
+  const port = await listen(t, (socket) => socket.once('data', (line) => {
+    const { id, cmd } = JSON.parse(line);
+    const reply = cmd === 'verbs'
+      ? { data: [{ name: 'screenshot', target: 'auto' }] }
+      : { data: { format: 'webp', width: 4, height: 4, b64: bytes.toString('base64') } };
+    socket.end(JSON.stringify({ id, ok: true, ...reply }) + '\n');
+  }));
+  const command = await cliCommand(t, port, port);
+  const dest = path.join(projects.get(t), 'via-path.webp');
+  assert.deepEqual(await command('screenshot', '--port', String(port), '--path', dest),
+    { path: dest, width: 4, height: 4 });
+  assert.deepEqual(await fs.readFile(dest), bytes);
+});
+
 test('launch and check both report a running older addon', async (t) => {
   const port = await listen(t, (socket) => {
     socket.once('data', (bytes) => {
