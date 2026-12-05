@@ -12,7 +12,7 @@ function projectRoot(start) {
   }
   return dir;
 }
-const usage = 'gdli-evolve tick | status [F-ID] | history F-ID | open F-ID | reopen F-ID --revision N --note TEXT | retry F-ID --revision N --note TEXT | retry E-PACKET-ID --note TEXT | approve F-ID --revision N --candidate SHA --note TEXT | reject F-ID --revision N --candidate SHA --note TEXT | stop | resume. Commands accept --project DIR.';
+const usage = 'gdli-evolve start | tick | status [F-ID] | history F-ID | open F-ID | reopen F-ID --revision N --note TEXT | retry F-ID --revision N --note TEXT | retry E-PACKET-ID --note TEXT | approve F-ID --revision N --candidate SHA --note TEXT | reject F-ID --revision N --candidate SHA --note TEXT | stop | resume. Commands accept --project DIR.';
 async function main(args) {
   const {positionals, values} = parseArgs({args, allowPositionals:true, options:{
     project:{type:'string'}, revision:{type:'string'}, candidate:{type:'string'}, note:{type:'string'}, help:{type:'boolean'}, json:{type:'boolean'}
@@ -34,8 +34,12 @@ async function main(args) {
     return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
   };
   if (command === 'tick' && !id) return worker.tick(root);
-  if (command === 'stop' && !id) return controls.stop(root);
-  if (command === 'resume' && !id) return controls.resume(root);
+  if (command === 'start' && !id) return require(path.join(installed, 'listener.js')).start(root);
+  if (command === 'stop' && !id) return require(path.join(installed, 'listener.js')).stop(root);
+  if (command === 'resume' && !id) {
+    const state = await controls.resume(root);
+    return {...state, listener:await require(path.join(installed, 'listener.js')).start(root, {automatic:true})};
+  }
   if (command === 'status' && id) return lifecycle.get(root,id);
   if (command === 'status') {
     const findings = lifecycle.list(root);

@@ -43,7 +43,7 @@ The click reports scene changes after one frame. Open `menu.webp` to see what th
 
 ## Observe and improve development
 
-GDLI records command metadata locally by default. Run `gdli traces dashboard` from your project folder and open the printed URL to see calls, failures and review findings in your browser. The local server runs until you press Ctrl+C. Argument values are opt-in.
+GDLI records command metadata locally by default. Run `gdli traces dashboard` from your project folder and open the printed URL to see calls, failures and review findings in your browser. **Sessions** groups bursts by agent chat, with a timeline of related commands and locally available public messages. The local server runs until you press Ctrl+C. Argument values are opt-in.
 
 The bundled, opt-in [GDLI Evolution add-on](addons/gdli_evolution/README.md) uses that evidence to investigate blockers and propose improvements. Changes within the automatic scope can land after an independent check against frozen acceptance criteria. Other changes wait for your approval. `gdli status` warns about waiting proposals; the dashboard's **Evolution** page shows their exact diffs, approval controls and delivered commit history. Later development use monitors the recorded prediction. Enable Evolution separately in Godot's Plugins settings.
 

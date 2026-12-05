@@ -2,9 +2,10 @@ function shortened(text, max) {
   return text.length <= max ? text : text.slice(0, max - 1).trimEnd() + '…';
 }
 
-function publicText(content, user) {
+function publicText(content, user, limit = 320, preserveWhitespace = false) {
   const parts = typeof content === 'string' ? [content] :
     (Array.isArray(content) ? content : []).filter(c => ['input_text', 'output_text', 'text', 'Text'].includes(c?.type)).map(c => c.text);
+  const rendered = [];
   for (let text of parts) {
     if (typeof text !== 'string' || !text.trim()) continue;
     // IDE context and runtime instructions are sometimes serialized as user messages.
@@ -16,10 +17,14 @@ function publicText(content, user) {
     if (user && /^\s*(?:<[\w:-]+[\s>]|Message Type: (?:MESSAGE|NEW_TASK)|You are now a newly spawned child agent)/i.test(text)) continue;
     const cleaned = text.replace(/(?:\bBearer\s+|\bsk-(?:proj-)?)[\w.+\/-]{10,}/gi, '[redacted]')
       .replace(/\b((?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1[redacted]')
-      .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim();
-    if (cleaned) return shortened(cleaned, 320);
+      .replace(preserveWhitespace ? /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g : /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ');
+    const normalized = (preserveWhitespace ? cleaned : cleaned.replace(/\s+/g, ' ')).trim();
+    if (normalized) {
+      if (!preserveWhitespace) return shortened(normalized, limit);
+      rendered.push(normalized);
+    }
   }
-  return '';
+  return shortened(rendered.join('\n\n'), limit);
 }
 
 module.exports = {shortened, publicText};

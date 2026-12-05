@@ -100,7 +100,7 @@ test('dashboard remains usable without Evolution, rejects cross-origin approvals
   assert.equal((await send(headers, {...body, revision:'2'})).status, 400);
   assert.equal((await send(headers, {...body, note:''})).status, 400);
   assert.equal((await send(headers)).status, 409);
-  assert.match(await (await fetch(url)).text(), /Recent bursts/);
+  assert.match(await (await fetch(url)).text(), /Recent sessions/);
 });
 
 test('saved landing history is read without mutation and corrupt findings do not hide healthy changes', t => {

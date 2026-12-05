@@ -6,9 +6,9 @@ For setup, the log dashboard and a first walkthrough, see the [Evolution quick s
 
 The installer preserves existing project settings on upgrade. Both add-ons ship at matching revisions in the npm package and Godot Asset Library ZIP. Run `npm run package` in a GDLI source checkout to build both formats.
 
-While an enabled editor is open, each ordinary development command resets a one-shot deadline when it starts and when it finishes. After **one hour of quiet**, the worker checks pending predictions and normal GDLI review thresholds. It continues through ready stages while the project stays idle. If new activity arrives during a stage, the stage may finish and the next automatic check waits for the new deadline. Review, experiment and test calls leave the deadline unchanged. On editor restart the listener reads the latest ordinary activity and its saved progress. An overdue check can start immediately. Ordinary headless imports skip the listener. Set `GDLI_EVOLUTION_HEADLESS=1` to opt a persistent headless editor into automatic reviews.
+An enabled editor or an ordinary recorded development command starts one shared background listener per project. It survives editor shutdown. Each ordinary development command resets a one-shot deadline when it starts and when it finishes. After **one hour of quiet**, the worker checks pending predictions and normal GDLI review thresholds. It continues through ready stages while the project stays idle. If new activity arrives during a stage, the stage may finish and the next automatic check waits for the new deadline. Review, experiment and test calls leave the deadline unchanged and do not start a listener. On listener restart it reads the latest ordinary activity and its saved progress. An overdue check can start immediately. Ordinary headless imports skip editor startup of the listener. Set `GDLI_EVOLUTION_HEADLESS=1` to opt a headless editor into automatic reviews.
 
-`gdli-evolve status` shows the latest ordinary activity, the next eligible check time and any retry deadline. Once caught up, the listener waits for filesystem notifications and disarms its timer. A worker waiting for a clean checkout or an attached branch retries after 1, 2, 4, 8, 16 and then 30 minutes while the project stays quiet. Evaluator jobs can report their own retry deadline. Multiple enabled editors share the same project cursor.
+`gdli-evolve status` shows listener ownership, the latest ordinary activity, the next eligible check time and any retry deadline. Once caught up, the listener waits for filesystem notifications and disarms its timer. A worker waiting for a clean checkout or an attached branch retries after 1, 2, 4, 8, 16 and then 30 minutes while the project stays quiet. Evaluator jobs can report their own retry deadline. Multiple enabled editors and CLI processes share the same project listener and cursor.
 
 ```sh
 node addons/gdli_evolution/cli.js tick
@@ -17,7 +17,9 @@ node addons/gdli_evolution/cli.js status F-ID
 node addons/gdli_evolution/cli.js history F-ID
 ```
 
-All commands return JSON. `--project DIR` selects an installed game explicitly. A manual `tick` checks now and runs at most one evaluator stage. `stop` persists a delivery pause and revokes the running generation; `resume` permits fresh work. Closing or disabling the owning editor cancels its active evaluator before shutdown is acknowledged. An idle second editor does not cancel another editor's work.
+All commands return JSON. `--project DIR` selects an installed game explicitly. A manual `tick` checks now and runs at most one evaluator stage. `stop` persists a delivery pause, revokes the running generation and shuts down the listener; `resume` permits fresh work and starts a listener when the project has Evolution enabled. Closing an editor leaves shared work running. Disabling the add-on stops automatic work; explicit `stop` acknowledges cancellation only after the evaluator and listener shut down. Restarting the editor or recording commands does not clear an explicit pause.
+
+Use `gdli-evolve start` to start the listener explicitly. Like `resume`, it clears an explicit pause when Evolution is enabled. No listener starts when the project add-on is disabled. Listener startup errors are written to `.gdli/evolution/listener.log`; worker outcomes remain available through `status` and the editor's warnings.
 
 ## How a finding evolves
 
@@ -97,7 +99,8 @@ Every prediction uses completed ordinary development calls matching its filters.
 | `.gdli/evolution/control.json` and `running/` | Delivery pause, cancellation generation and owned evaluator execution receipts. Cached responses from a revoked generation cannot be reused. |
 | `.gdli/evolution/usage.json` | UTC-day evaluator invocations and reserved/used runtime, including failed evaluations. |
 | `.gdli/evolution/alerts.json` and `last-run.json` | Escalated findings and the latest worker outcome or evaluator error. |
-| `.gdli/evolution/activity.json` and `cadence.json` | One ordinary command ID, phase and timestamp signal the last activity. The cursor records active or completed activity, the worker's claim and any retry deadline. The editor watches these files and recovers recent traces once at startup. |
+| `.gdli/evolution/activity.json` and `cadence.json` | One ordinary command ID, phase and timestamp signal the last activity. The cursor records active or completed activity, the worker's claim and any retry deadline. The shared listener watches these files and recovers recent traces once at startup. |
+| `.gdli/evolution/listener.json` and `listener.log` | Machine-local listener ownership and diagnostics. Ownership uses a private startup token; stop requests do not signal a PID taken from project files. These files are runtime state, not portable evidence. |
 
 The checker submits the finding revision it reviewed. A correction and a landing share a short lock so a stale checker has to start over. A landing intent is written before Git fast-forwards the branch. If the worker exits between Git delivery and the receipt, the next read checks ancestry on the recorded branch and recovers the landing. Keep the project's `.gdli/` directory across restarts to retain its evidence and attempt history.
 

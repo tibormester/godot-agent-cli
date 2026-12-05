@@ -83,13 +83,18 @@ test('one npm tarball and Godot ZIP ship the same optional plugin and vendored r
   assert.equal(JSON.parse(state).lastRun, null);
   assert.equal(fs.existsSync(path.join(game, 'addons/godot_agent_cli/dist')), false);
   const zip = fs.readFileSync(archive + '.zip');
-  for (const relative of ['plugin.cfg','worker.js','cli.js','vendor/quickjs.js','vendor/LICENSE-quickjs','vendor/LICENSE-quickjs-emscripten']) {
+  for (const relative of ['plugin.cfg','worker.js','cli.js','listener.js','vendor/quickjs.js','vendor/LICENSE-quickjs','vendor/LICENSE-quickjs-emscripten']) {
     const installed = path.join(game, 'addons/gdli_evolution', relative);
     assert.deepEqual(fs.readFileSync(installed), fs.readFileSync(path.join(source, 'gdli_evolution', relative)));
     // ZIP filenames are stored verbatim in the central directory.
     assert.ok(zip.includes(Buffer.from('addons/gdli_evolution/' + relative)), relative);
   }
   assert.ok(zip.includes(Buffer.from('addons/godot_agent_cli/plugin.cfg')));
+  for (const relative of ['trace-sessions.js', 'trace-context.js']) {
+    const file = 'addons/godot_agent_cli/cli/src/' + relative;
+    assert.deepEqual(fs.readFileSync(path.join(game, file)), fs.readFileSync(path.join(source, 'godot_agent_cli/cli/src', relative)));
+    assert.ok(zip.includes(Buffer.from(file)), file);
+  }
   assert.ok(!zip.includes(Buffer.from('addons/godot_agent_cli/dist/gdli_evolution/')));
   const installedCli = path.join(game, 'addons/gdli_evolution/cli.js');
   fs.writeFileSync(installedCli, "exports.main = async args => ({from:'project', args});\n");

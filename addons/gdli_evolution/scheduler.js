@@ -33,7 +33,7 @@ function cadenceStatus(root) {
   const dir = path.join(root, '.gdli', 'evolution');
   const state = read(path.join(dir,'cadence.json')) || {};
   const activity = newer(read(path.join(dir,'activity.json')), newer(state.recovered, newer(state.active, state.completed)));
-  const view = {enabled:evolutionEnabled(root), idleMs:HOUR, lastActivity:activity ? {...activity, at:new Date(activity.at).toISOString()} : null,
+  const view = {listener:require('./listener').status(root), enabled:evolutionEnabled(root), idleMs:HOUR, lastActivity:activity ? {...activity, at:new Date(activity.at).toISOString()} : null,
     nextCheckAt:null, retryAt:state.retryAt ? new Date(state.retryAt).toISOString() : null};
   if (!view.enabled) return {...view,status:'disabled'};
   if (controls.snapshot(root).paused) return {...view,status:'paused'};
@@ -88,7 +88,7 @@ function subscribe(root, {idleMs = HOUR, backoffMs = 60_000, tick = runStage, no
   }
   function schedule() {
     clearTimeout(timer);
-    if (stopped || busy) return;
+    if (stopped || busy || !evolutionEnabled(root)) return;
     try {
       const state = read(cursor) || {};
       const deadline = due(state, newer(readActivity(), newer(state.active, state.recovered)));
@@ -108,7 +108,7 @@ function subscribe(root, {idleMs = HOUR, backoffMs = 60_000, tick = runStage, no
         const state = read(cursor) || {};
         const activity = newer(readActivity(), newer(state.active, state.recovered));
         const deadline = due(state, activity);
-        if (stopped || deadline === undefined || deadline > Date.now()) return;
+        if (stopped || !evolutionEnabled(root) || deadline === undefined || deadline > Date.now()) return;
         const generation = controls.snapshot(root).generation;
         writeJSON(cursor, {...state, active:activity, owner:process.pid, ownerId,generation});
         return {activity,generation};

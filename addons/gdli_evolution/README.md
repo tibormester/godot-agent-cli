@@ -15,7 +15,7 @@ gdli install .
 
 1. In Godot, open **Project → Project Settings → Plugins** and enable **Godot Agent CLI** and **GDLI Evolution**. Both add-ons are included in the same download, including the Godot Asset Library ZIP.
 2. Commit the installed add-ons and settings on your project branch. Evolution needs a clean Git checkout to deliver changes and attribute later commands to them.
-3. Keep the editor open and use GDLI normally. Evolution uses your local Codex sign-in to run its agents. Restart an already-running game after enabling Evolution so its commands carry the project revision.
+3. Use GDLI normally. Opening the enabled editor or recording an ordinary development command starts the project's shared background listener. It keeps waiting for eligible work after the editor closes. Evolution uses your local Codex sign-in to run its agents. Restart an already-running game after enabling Evolution so its commands carry the project revision.
 
 To see command activity in your browser, run the following from the project folder.
 
@@ -23,7 +23,7 @@ To see command activity in your browser, run the following from the project fold
 gdli traces dashboard
 ```
 
-Open the local URL it prints. This starts a small local web server in the terminal. Leave it running while browsing and press Ctrl+C to stop it. The dashboard can read saved logs with Godot closed. Evolution's automatic worker runs while its enabled editor is open.
+Open the local URL it prints. This starts a small local web server in the terminal. Leave it running while browsing and press Ctrl+C to stop it. The dashboard can read saved logs with Godot closed. Evolution's background listener runs independently of the dashboard and editor.
 
 ## Try a development review
 
@@ -34,13 +34,13 @@ gdli inspect --editor --depth 1
 gdli traces dashboard
 ```
 
-In **Bursts**, open the recent activity to see the inspection's outcome, duration and related calls. A burst groups related commands into one development episode. Use **Failed calls** on **Overview** to find episodes where an agent hit a blocker. **Reviews** shows saved evidence packets and findings, with links back to the calls supporting each claim. **Documentation** contains the command reference and a shell for trying commands.
+In **Sessions**, follow an agent chat across its bursts and locally available public Codex messages. In **Bursts**, open the recent activity to see the inspection's outcome, duration and related calls. A burst groups related commands into one development episode. Use **Failed calls** on **Overview** to find episodes where an agent hit a blocker. **Reviews** shows saved evidence packets and findings, with links back to the calls supporting each claim. **Documentation** contains the command reference and a shell for trying commands.
 
 For example, an agent might repeatedly fail to select a target after inspecting it. Evolution can investigate that pattern, fix the acceptance criteria before patching, propose a clearer inspection result, and have another agent compare baseline and candidate. A checked candidate lands automatically only when both its scope and acceptance evidence permit it.
 
 Each delivered change includes a prediction to monitor in later use. No relevant activity means waiting for evidence. A failed window first becomes a suspected regression; confirmation requires another failed window after the confirmation cooldown. A metric target being met is labeled separately from evidence of improvement over baseline. Relevant use from a later project revision marks the measurement as drifted and requires explicit rebaselining. The default attempt budget is three candidates per cycle, with a finite total budget across cycles.
 
-Checks start after **one hour without ordinary development commands**, provided the editor is open. New activity resets that deadline. At that point Evolution checks whether there is enough evidence for an investigation or prediction test. You can inspect its progress in a second terminal.
+Checks start after **one hour without ordinary development commands**, while the background listener is running. New activity resets that deadline. At that point Evolution checks whether there is enough evidence for an investigation or prediction test. You can inspect its listener and worker progress in a second terminal.
 
 ```sh
 node addons/gdli_evolution/cli.js status
@@ -76,7 +76,7 @@ Use the **core GDLI dashboard** to browse command activity, inspect an agent's f
 
 Command metadata is recorded by default. To include argument values and intent text in future calls, run `gdli traces parameters on`. These values can include paths and scripts. A burst's **Show transcript** control can retrieve matching conversation excerpts when local agent history is available. Setup and capture settings are covered in the [tracing and evidence guide](../godot_agent_cli/cli/docs/TRACING.md).
 
-Use `gdli-evolve stop` to pause delivery and cancel a running evaluator and its subprocesses. The command acknowledges success after cancellation; `gdli-evolve resume` permits new work. Closing or disabling the editor add-on cancels its active evaluator and prevents stale results from landing. A Git delivery that finished before the cancellation fence remains recorded in history.
+Use `gdli-evolve stop` to stop the listener, pause delivery and cancel a running evaluator and its subprocesses. The command acknowledges success after cancellation; `gdli-evolve resume` permits new work and restarts the listener when the add-on is enabled. Closing the editor leaves the listener running. Disable the add-on to stop automatic work, or use `stop` to cancel it explicitly. A Git delivery that finished before the cancellation fence remains recorded in history.
 
 Default limits permit 24 evaluator invocations and 60 minutes of reserved/used evaluator runtime per UTC day, with a 10-minute limit per invocation and three consecutive operational failures per job. Failed calls count. These are work limits, not a dollar cap. Status exposes current use and configured limits.
 

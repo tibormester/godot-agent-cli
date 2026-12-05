@@ -128,7 +128,7 @@ gdli inspect --editor --depth 1
 gdli traces dashboard
 ```
 
-Open the printed local URL and select a burst to page through its calls. The dashboard server runs in that terminal until you press Ctrl+C. It can browse saved logs with Godot closed. Use **Reviews** to browse prepared packets, findings, and their cited evidence. Run `gdli traces prepare` in a second terminal to freeze a playtest. To export a packet as standalone HTML, use `gdli traces view --packet PACKET` with its printed name.
+Open the printed local URL and select **Sessions** to follow an agent chat across its bursts, or select a burst to page through its calls. A session timeline interleaves bursts with public Codex messages when matching local history is available. The dashboard server runs in that terminal until you press Ctrl+C. It can browse saved logs with Godot closed. Use **Reviews** to browse prepared packets, findings, and their cited evidence. Run `gdli traces prepare` in a second terminal to freeze a playtest. To export a packet as standalone HTML, use `gdli traces view --packet PACKET` with its printed name.
 
 Argument values are opt-in. For harness setup, transcript excerpts, privacy settings and the evaluator workflow, see the [tracing and evidence guide](docs/TRACING.md).
 

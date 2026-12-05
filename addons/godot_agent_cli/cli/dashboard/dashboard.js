@@ -151,6 +151,8 @@
     const data = new FormData(form);
     const range = window.gdliTime.range(data.get('from'), data.get('to'));
     const results = document.querySelector('[data-filter-results]');
+    const table = results.querySelector('[data-burst-table]');
+    if (!table) return; // Session lists are filtered by the server as whole chats.
     const rows = [...results.querySelectorAll('[data-burst-row]')];
     for (const row of rows) {
       const {harness, at, end, outcomes} = row.dataset;
@@ -160,7 +162,7 @@
         (!row.hasAttribute('data-review') || data.has('includeReview')));
     }
     const visible = rows.some(row => !row.hidden);
-    results.querySelector('[data-burst-table]').hidden = !visible;
+    table.hidden = !visible;
     const empty = results.querySelector('[data-burst-empty]');
     empty.hidden = visible;
     empty.textContent = dirty ? 'No loaded bursts match these filters.' : 'No bursts match this selection.';
@@ -213,12 +215,41 @@
     event.preventDefault();
     filter(form, true);
   });
+  // Keep burst controls isolated in their own document while sizing the frame
+  // to its content, including after filters, paging and disclosure changes.
+  document.addEventListener('toggle', event => {
+    const details = event.target;
+    if (!details.matches?.('[data-inline-burst]') || !details.open) return;
+    const frame = details.querySelector('iframe[data-burst-src]');
+    if (frame.hasAttribute('src')) return;
+    frame.hidden = false;
+    frame.addEventListener('load', () => {
+      frame.gdliResize?.disconnect();
+      const doc = frame.contentDocument;
+      const resize = () => {
+        const main = doc?.getElementById('main');
+        if (main) frame.style.height = Math.ceil(main.getBoundingClientRect().height + 24) + 'px';
+      };
+      if (doc?.body) {
+        frame.gdliResize = new ResizeObserver(resize);
+        frame.gdliResize.observe(doc.body);
+        resize();
+      }
+    });
+    frame.src = frame.dataset.burstSrc;
+  }, true);
   document.addEventListener('click', event => {
+    const collapse = event.target.closest?.('[data-conversation-collapse]');
+    const expand = event.target.closest?.('[data-conversation-expand]');
+    if (collapse || expand) {
+      for (const group of document.querySelectorAll('[data-conversation-group]')) group.open = Boolean(expand);
+      return;
+    }
     const link = event.target.closest?.('a[href]');
     if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
         link.target || link.hasAttribute('download') || link.origin !== location.origin || link.getAttribute('href').startsWith('#')) return;
     const path = link.pathname;
-    if (!['/', '/burst', '/bursts', '/reviews', '/packet', '/finding', '/docs'].includes(path)) return;
+    if (!['/', '/session', '/sessions', '/burst', '/bursts', '/reviews', '/packet', '/finding', '/docs'].includes(path)) return;
     event.preventDefault();
     clearTimeout(scheduled);
     page(link.href, {position:link.matches('[data-page]') ? [scrollX, scrollY] : [0, 0], link});

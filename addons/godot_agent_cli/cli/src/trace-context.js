@@ -120,7 +120,10 @@ function timelineRows(ids, scopes) {
   return [...byLine.values()].sort((a, b) => a.line - b.line);
 }
 
-async function scan(file, thread, wanted) {
+async function scan(file, thread, wanted, includeConversation = false) {
+  const conversation = [];
+  let lastMessage;
+  const messageIds = new Set();
   const matches = new Map();
   const timeline = timelineScanner(wanted);
   let turn, request, commentary, verified = false, borrowed = false;
@@ -225,6 +228,25 @@ async function scan(file, thread, wanted) {
           role = item.type === 'UserMessage' ? 'user' : 'assistant'; content = item.content;
         }
         if (!['user', 'assistant'].includes(role)) continue;
+        if (includeConversation) {
+          const fullText = publicText(content, role === 'user', Infinity, true);
+          if (role === 'assistant' && /^::browser-complete\{[^\r\n]*\}$/.test(fullText)) continue;
+          const messageId = (item || p).id;
+          const key = messageId && role + '/' + messageId;
+          const format = row.type + '/' + (item?.type || t);
+          const delta = lastMessage && Math.abs(Date.parse(at) - Date.parse(lastMessage.at));
+          // Desktop response records and completed UI items use different IDs
+          // for the same public message. Match adjacent representations within
+          // the same turn, while retaining repeated requests in later turns.
+          const duplicate = key && messageIds.has(key) || lastMessage && lastMessage.role === role &&
+            lastMessage.text === fullText && lastMessage.format !== format &&
+            (messageId && messageId === lastMessage.id || lastMessage.turnId === turn && delta <= 2_000);
+          if (fullText && !duplicate) {
+            conversation.push({kind: role === 'user' ? 'request' : 'commentary', text:fullText, at, line, turnId:turn});
+            lastMessage = {role, text:fullText, format, id:messageId, at, turnId:turn};
+          }
+          if (key) messageIds.add(key);
+        }
         const text = publicText(content, role === 'user');
         if (!text) continue;
         if (role === 'user') {
@@ -239,7 +261,7 @@ async function scan(file, thread, wanted) {
       }
     }
   } finally { records.close(); stream.destroy(); }
-  return {matches, scopes: timeline.scopes, archive:{file, kind:'jsonl'}};
+  return {matches, conversation, verified, scopes: timeline.scopes, archive:{file, kind:'jsonl'}};
 }
 
 function context(ids, scanResult, reason, unattributed, harness) {
@@ -325,4 +347,16 @@ async function attachContext(bursts, events, options = {}) {
   }
 }
 
-module.exports = { attachContext, attachCodexContext: attachContext };
+async function readConversation(threadId, options = {}) {
+  if (!UUID.test(threadId || '')) return {status:'unavailable', messages:[]};
+  const home = options.codexHome || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+  const id = threadId.toLowerCase();
+  const file = (await rolloutFiles(home, new Set([id]))).get(id);
+  if (!file) return {status:'unavailable', messages:[]};
+  try {
+    const result = await scan(file, id, new Set(), true);
+    return result.verified ? {status:'available', messages:result.conversation, archives:[result.archive]} : {status:'unavailable', messages:[]};
+  } catch { return {status:'unavailable', messages:[]}; }
+}
+
+module.exports = { attachContext, attachCodexContext: attachContext, readConversation };

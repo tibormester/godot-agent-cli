@@ -358,3 +358,33 @@ body:has(.terminal.is-open) main { padding-bottom: max(5rem, min(31vh, 24rem)); 
   .burst-list td[data-label] { font-size: .85rem; }
   .burst-list td[data-label]::before { content: attr(data-label) ' '; color: var(--muted); }
 }
+
+/* Compact chat context, with independent disclosure for each stretch and message. */
+.session-heading { margin-bottom: .4rem; }
+.session-heading .meta { margin-bottom: 0; }
+.session-tools { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin: .7rem 0; font-size: .85rem; }
+.session-tools .button { padding: .3rem .6rem; }
+.session-timeline { list-style: none; padding: 0; margin: .6rem 0; }
+.session-timeline > li { margin-block: .6rem; border: 1px solid var(--line); border-radius: 6px; overflow: clip; }
+.session-timeline summary { cursor: pointer; padding: .4rem .65rem; font-size: .88rem; }
+.session-timeline summary strong { margin-right: .7rem; }
+.session-timeline summary::marker { color: var(--muted); }
+.session-timeline time { color: var(--muted); font-size: .8rem; white-space: nowrap; }
+.session-conversation > details > summary { background: var(--raised); }
+.session-messages { padding: .35rem .5rem; }
+.session-message { background: var(--surface); border-left: 2px solid var(--line); margin-block: .3rem; }
+.session-message.user-message { border-left-color: var(--accent); }
+.session-message-text { white-space: pre-wrap; overflow-wrap: anywhere; padding: .1rem .65rem .65rem; }
+.session-burst { background: var(--tint); }
+.session-burst-count { color: var(--muted); margin-left: .7rem; white-space: nowrap; }
+.inline-burst-tools { padding: .3rem .65rem; text-align: right; font-size: .85rem; }
+.inline-burst-body iframe { display: block; width: 100%; height: 20rem; border: 0; }
+.inline-burst-body iframe[hidden] { display: none; }
+.embedded-burst .shell { width: calc(100% - 1.5rem); }
+.embedded-burst main { padding-block: .5rem; }
+.embedded-burst .breadcrumbs, .embedded-burst .burst-nav { display: none; }
+.embedded-burst .page-head { margin-top: 0; }
+.embedded-burst h1 { font-size: 1.2rem; }
+@media (max-width: 600px) {
+  .session-burst-count { display: block; margin-left: 1rem; }
+}

@@ -4,6 +4,7 @@ const {cutoffDay, readReportEvents} = require('./trace-store');
 const {sourceRevision} = require('./trace-index');
 const {prepareBursts, burstPage, hasDuration} = require('./trace-report');
 const {aliasFor, resolveAlias} = require('./trace-alias');
+const {sessionId, groupSessions, attachTitles, sessionTimeline, groupTimeline} = require('./trace-sessions');
 const time = require('../dashboard/dashboard-time');
 
 const newestFirst = (a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id);
@@ -65,7 +66,7 @@ function callFilter(query) {
     (!hasBounds || (hasDuration(e) && e.durationMs >= (min ?? 0) && e.durationMs <= (max ?? Infinity)));
 }
 
-function createQueries(root) {
+function createQueries(root, options = {}) {
   // One working grouping per source. Recently superseded groupings stay addressable
   // while someone pages through them. No query results are persisted.
   const latest = new Map(), packets = new Map(), history = new Map();
@@ -143,6 +144,28 @@ function createQueries(root) {
     return {bursts:matching.slice(offset, offset + rows), matched:matching.length, rows, offset, range, packet:snapshots[0]?.packet};
   }
 
+  function sessions(query = {}) {
+    const {rows, offset} = pageOptions(query);
+    const range = time.range(query.from, query.to);
+    const grouped = groupSessions(matches(selection(query), query, range));
+    const page = attachTitles(grouped.slice(offset, offset + rows), options);
+    return {sessions:page, matched:grouped.length, rows, offset, range};
+  }
+
+  async function session(query) {
+    const {rows, offset} = pageOptions(query);
+    // Date filters find chats; opening one shows its complete retained history.
+    const grouped = groupSessions(matches(selection(query), {...query, outcome:undefined}, undefined));
+    const selected = grouped.find(session => session.id === query.id);
+    if (!selected) throw Object.assign(new Error('This session has no retained bursts in this selection.'), {statusCode:404});
+    attachTitles([selected], options);
+    const context = await sessionTimeline(selected, options);
+    const groupedTimeline = groupTimeline(context.timeline);
+    const startedAt = context.timeline.find(item => Number.isFinite(Date.parse(item.at)))?.at || selected.at;
+    return {session:selected, ...context, startedAt, timeline:groupedTimeline.slice(offset, offset + rows),
+      matched:groupedTimeline.length, rows, offset};
+  }
+
   async function detail(query) {
     const {rows, offset} = pageOptions(query);
     const filter = callFilter(query);
@@ -175,11 +198,12 @@ function createQueries(root) {
       neighbors.sort(newestFirst);
       position = neighbors.indexOf(stored);
     }
-    return {burst, matched:burst.eventPage.matched, offset, rows, version:snapshot.version, packet:snapshot.packet,
+    const parent = stored.threadId ? attachTitles(groupSessions([stored]), options)[0] : undefined;
+    return {burst, session:parent && {id:sessionId(stored), title:parent.title}, matched:burst.eventPage.matched, offset, rows, version:snapshot.version, packet:snapshot.packet,
       previousBurst:neighbors[position + 1]?.id, nextBurst:neighbors[position - 1]?.id,
       versionExpired:Boolean(query.version && query.version !== snapshot.version)};
   }
-  return {overview, list, detail};
+  return {overview, list, detail, sessions, session};
 }
 
 module.exports = {createQueries, commandSelection};

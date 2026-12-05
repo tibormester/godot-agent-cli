@@ -16,6 +16,10 @@ function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gdli-cadence-'));
   const dir = path.join(root, '.gdli/evolution');
   fs.mkdirSync(dir, {recursive:true});
+  const module = path.join(root,'addons/gdli_evolution/gdli_module.gd');
+  fs.mkdirSync(path.dirname(module), {recursive:true});
+  fs.writeFileSync(module, 'extends RefCounted');
+  fs.writeFileSync(path.join(root,'project.godot'),'[editor_plugins]\nenabled=PackedStringArray("res://addons/gdli_evolution/plugin.cfg")\n');
   const subscriptions = [];
   t.after(() => {
     for (const s of subscriptions) s.close();
@@ -105,7 +109,7 @@ test('new development during evaluation postpones its next stage, then follows a
   await until(() => ticks === 3 && p.cursor().completed);
 });
 
-test('startup catches up an interrupted evaluation, with two editors sharing its cursor', async t => {
+test('startup catches up an interrupted evaluation, with two subscribers sharing its cursor', async t => {
   const p = fixture(t);
   const active = {id:randomUUID(),at:Date.now()-HOUR-1000,phase:'finish'};
   writeJSON(path.join(p.dir,'cadence.json'), {active});
@@ -150,7 +154,7 @@ test('a stopped scheduler ignores results from an obsolete external stage', asyn
   assert.ok(p.cursor().completed);
 });
 
-test('editor shutdown cancels the real active evaluator tree before acknowledging stop', async t => {
+test('owned scheduler shutdown cancels the real active evaluator tree before acknowledging stop', async t => {
   const p=fixture(t);
   for (const addon of ['godot_agent_cli','gdli_evolution']) {
     const source=path.resolve(__dirname,'../addons',addon);
@@ -224,6 +228,7 @@ test('a stage delayed until after shutdown cannot adopt the new cancellation gen
 
 test('status distinguishes quiet time, backoff, running work and a disarmed cursor', t => {
   const p = fixture(t), file = path.join(p.dir, 'cadence.json');
+  fs.writeFileSync(path.join(p.root,'project.godot'), 'config_version=5\n');
   assert.equal(cadenceStatus(p.root).status,'disabled');
   const module = path.join(p.root,'addons/gdli_evolution/gdli_module.gd');
   const project = path.join(p.root,'project.godot');

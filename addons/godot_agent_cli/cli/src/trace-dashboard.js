@@ -28,7 +28,9 @@ const repeatedFilters = new Set(['target', 'command', 'excludeCommand']);
 const routes = {
   '/': traceFilters,
   '/bursts': [...traceFilters, 'offset', 'rows'],
-  '/burst': [...traceFilters, 'id', 'packet', 'offset', 'rows', 'context', 'version', 'minDurationMs', 'maxDurationMs', ...repeatedFilters],
+  '/sessions': [...traceFilters, 'offset', 'rows'],
+  '/session': [...traceFilters, 'id', 'offset', 'rows'],
+  '/burst': [...traceFilters, 'id', 'packet', 'offset', 'rows', 'context', 'version', 'minDurationMs', 'maxDurationMs', 'embed', ...repeatedFilters],
   '/reviews': ['tab', 'packet', 'offset', 'rows'],
   '/packet': ['id', 'offset', 'rows', 'refresh'],
   '/finding': ['id'],
@@ -66,7 +68,7 @@ function queryFor(url) {
     q.target = q.target.includes('both') ? ['game', 'editor'] : q.target.filter(target => ['game', 'editor'].includes(target));
     if (!q.target.length) delete q.target;
   }
-  for (const key of ['context', 'refresh', 'includeReview']) {
+  for (const key of ['context', 'refresh', 'includeReview', 'embed']) {
     if (q[key] === undefined) continue;
     if (!['0', '1', 'true', 'false', 'on'].includes(q[key])) throw httpError(400, 'Invalid ' + key);
     q[key] = ['1', 'true', 'on'].includes(q[key]);
@@ -89,7 +91,7 @@ function queryFor(url) {
   // Existing bookmarks still open the burst. A legacy explicit review link is an opt-in.
   if (q.source === 'review') q.includeReview ??= true;
   delete q.source;
-  if (['/burst', '/packet', '/finding'].includes(url.pathname) && !q.id) throw httpError(400, 'Missing ID');
+  if (['/burst', '/packet', '/finding', '/session'].includes(url.pathname) && !q.id) throw httpError(400, 'Missing ID');
   return q;
 }
 
@@ -151,7 +153,8 @@ async function startDashboard(root, {port} = {}) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
+    const contentSecurityPolicy = "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
+    res.setHeader('Content-Security-Policy', contentSecurityPolicy);
     const send = (code, type, data) => {
       res.writeHead(code, {'Content-Type':type + '; charset=utf-8'});
       res.end(req.method === 'HEAD' ? undefined : data);
@@ -207,6 +210,9 @@ async function startDashboard(root, {port} = {}) {
       if (asset) return send(200, asset.type, asset.data);
       if (!Object.hasOwn(routes, route)) throw httpError(404, 'This dashboard page does not exist.');
       const q = queryFor(url);
+      if (route === '/burst' && q.embed) {
+        res.setHeader('Content-Security-Policy', contentSecurityPolicy.replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
+      }
       if (route === '/transcript') {
         if (![undefined, 'same-origin', 'none'].includes(req.headers['sec-fetch-site'])) throw httpError(403, 'Open the transcript from this dashboard.');
         await transcripts.open(q.token, req, res);
@@ -215,7 +221,17 @@ async function startDashboard(root, {port} = {}) {
       let title, body;
       if (route === '/') {
         title = 'Overview';
-        body = ui.overviewPage(queries.overview(q), {...status(root), errors:diagnostics.issues(root)}, q);
+        body = ui.overviewPage({...queries.overview(q), sessions:queries.sessions({...q, rows:8, offset:0})}, {...status(root), errors:diagnostics.issues(root)}, q);
+      } else if (route === '/sessions' || route === '/session') {
+        active = 'Sessions';
+        if (route === '/sessions') {
+          title = 'Sessions';
+          body = ui.sessionsPage(queries.sessions(q), q);
+        } else {
+          const data = await queries.session(q);
+          title = data.session.title;
+          body = ui.sessionPage(data, q, transcripts.links(data.archives));
+        }
       } else if (route === '/bursts' || route === '/burst') {
         active = 'Bursts';
         if (route === '/bursts') {
@@ -237,8 +253,9 @@ async function startDashboard(root, {port} = {}) {
         active = 'Reviews';
         ({title, body} = await reviewPage(root, route, q, queries));
       }
-      if (active !== 'Evolution') body = evolution.pendingNotice(evolution.readEvolution(root)) + body;
-      send(200, 'text/html', ui.layout({project, title, active, body, consolePanel}));
+      const embedded = route === '/burst' && q.embed;
+      if (!embedded && active !== 'Evolution') body = evolution.pendingNotice(evolution.readEvolution(root)) + body;
+      send(200, 'text/html', ui.layout({project, title, active, body, consolePanel, embedded}));
     } catch (error) {
       if (res.headersSent || res.destroyed) return;
       const code = error.statusCode || (/^Unknown |^Finding .*missing/.test(error.message) ? 404 : /^Ambiguous /.test(error.message) ? 400 : 500);

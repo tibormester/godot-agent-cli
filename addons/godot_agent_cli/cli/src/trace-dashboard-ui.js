@@ -5,6 +5,7 @@ const {commandColors} = require('./trace-dashboard-colors');
 const {burstCommandGroups} = require('./trace-dashboard-catalog');
 const {commandSelection} = require('./trace-dashboard-query');
 const time = require('../dashboard/dashboard-time');
+const {groupTimeline} = require('./trace-sessions');
 
 const harnessNames = {codex:'Codex', claude:'Claude Code', opencode:'OpenCode', pi:'Pi', human:'GDLI session', unknown:'Unidentified harness'};
 const outcomeNames = {ok:'Successful', error:'Errors', unknown:'Unknown'};
@@ -20,19 +21,19 @@ function url(path, params = {}) {
   return path + (query ? '?' + query : '');
 }
 
-function layout({project, title, active, body, consolePanel = ''}) {
-  const links = [['/', 'Overview'], ['/bursts', 'Bursts'], ['/reviews', 'Reviews'], ['/evolution', 'Evolution'], ['/docs', 'Documentation']];
+function layout({project, title, active, body, consolePanel = '', embedded = false}) {
+  const links = [['/', 'Overview'], ['/sessions', 'Sessions'], ['/bursts', 'Bursts'], ['/reviews', 'Reviews'], ['/evolution', 'Evolution'], ['/docs', 'Documentation']];
   const nav = links.map(([path, name]) => {
     const selected = [path, name.toLowerCase()].includes(String(active).toLowerCase());
     return `<a href="${path}"${selected ? ' aria-current="page"' : ''}>${name}</a>`;
   }).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>${esc(title)} · ${esc(project)} · GDLI</title><link rel="icon" href="/assets/gdli.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/assets/dashboard.css"><script src="/assets/dashboard-time.js" defer></script><script src="/assets/dashboard-controls.js" defer></script><script src="/assets/dashboard.js" defer></script><script src="/assets/dashboard-console.js" defer></script><script src="/assets/dashboard-evolution.js" defer></script></head><body>
+    <link rel="stylesheet" href="/assets/dashboard.css"><script src="/assets/dashboard-time.js" defer></script><script src="/assets/dashboard-controls.js" defer></script><script src="/assets/dashboard.js" defer></script><script src="/assets/dashboard-console.js" defer></script><script src="/assets/dashboard-evolution.js" defer></script></head><body${embedded ? ' class="embedded-burst"' : ''}>
     <a class="skip" href="#main">Skip to content</a>
-    <header class="app-header"><div class="shell mast"><a class="brand" href="/"><img src="/assets/gdli.svg" width="32" height="32" alt=""><strong>GDLI</strong></a><span class="project" title="Godot project">${esc(project)}</span></div>
-    <nav class="shell primary-nav" aria-label="Main navigation">${nav}</nav></header>
-    <main id="main" class="shell" tabindex="-1">${body}</main>${consolePanel}</body></html>`;
+    ${embedded ? '' : `<header class="app-header"><div class="shell mast"><a class="brand" href="/"><img src="/assets/gdli.svg" width="32" height="32" alt=""><strong>GDLI</strong></a><span class="project" title="Godot project">${esc(project)}</span></div>
+    <nav class="shell primary-nav" aria-label="Main navigation">${nav}</nav></header>`}
+    <main id="main" class="shell" tabindex="-1">${body}</main>${embedded ? '' : consolePanel}</body></html>`;
 }
 
 function pager(path, q, matched, shown, noun = 'rows', position = 'bottom') {
@@ -107,7 +108,7 @@ function traceFilters(path, q, range) {
     ${selectField('harness','Harness',{'':'All harnesses', ...harnessNames},q.harness)}
     ${selectField('outcome','Outcome',{'':'All outcomes', ...outcomeNames},q.outcome)}
     ${dateField('from', 'From', q.from, range.start)}${dateField('to', 'Through', q.to, range.through)}
-    ${q.rows && q.rows !== 50 && path === '/bursts' ? `<input type="hidden" name="rows" value="${q.rows}">` : ''}
+    ${q.rows && q.rows !== 50 && ['/bursts', '/sessions'].includes(path) ? `<input type="hidden" name="rows" value="${q.rows}">` : ''}
     <label class="review-toggle" title="Include calls made during the GDLI review cycle"><input type="checkbox" name="includeReview" value="1"${q.includeReview ? ' checked' : ''}>Include review activity</label>
     <span class="filter-hint" id="trace-time-help">Blank fields show the last 24 hours. Enter a time like Dec 04, 14:30 and add a year if needed.</span>
     <span class="filter-status" data-filter-status role="status"><span class="spinner" aria-hidden="true"></span><span data-filter-message></span></span>
@@ -128,7 +129,7 @@ function overviewPage(data, status, q) {
         <a href="${browse}"><strong>${data.total.toLocaleString('en-US')}</strong> Bursts</a>
         <a href="${esc(totalErrorUrl)}"><strong class="${data.errors ? 'error' : ''}">${data.errors.toLocaleString('en-US')}</strong> Failed calls</a></div>
     </section></div>${traceFilters('/', q, data.range)}
-    <section class="panel" data-filter-results><div class="section-head"><h2>Recent bursts</h2><a href="${browse}">Browse bursts</a></div>${burstTable(data.recent, scope)}</section>`;
+    <section class="panel" data-filter-results><div class="section-head"><h2>Recent sessions</h2><a href="${esc(url('/sessions', scope))}">Browse sessions</a></div>${sessionTable(data.sessions?.sessions || [], scope)}</section>`;
 }
 
 function burstsPage(data, q) {
@@ -195,11 +196,12 @@ function burstPage(data, q, transcriptLinks = [], {palette, registry = []} = {})
   const b = data.burst, events = b.events || [];
   const page = {...q, id:b.id, version:data.version, offset:data.offset, rows:data.rows, refresh:undefined};
   const back = q.packet ? scopeLink('/packet', {id:q.packet}, 'Evidence packet') :
+    data.session ? scopeLink('/sessions', liveScope(q), 'Sessions') + ' / ' + scopeLink('/session', {...liveScope(q), id:data.session.id}, esc(data.session.title)) :
     scopeLink('/bursts', liveScope(q), 'Bursts');
   const publication = q.packet ? ' · Frozen evidence' : b.reviewActivity ? ' · Review activity' : '';
   const contextLink = b.threadId ? scopeLink('/burst', {...page, context:!q.context}, q.context ? 'Hide excerpts' : 'Show transcript', 'button secondary') : '';
   const raw = transcriptLinks.map((link, i) => `<a class="button secondary" href="${esc(url('/transcript', {token:link.token}))}" title="${esc(link.location)}" download>${link.kind === 'opencode' ? 'Download OpenCode session' : 'Download raw transcript'}${transcriptLinks.length > 1 ? ' ' + (i + 1) : ''}</a>`).join('');
-  const hidden = ['id','packet','harness','version','context','from','to','includeReview'].filter(key => page[key]).map(key =>
+  const hidden = ['id','packet','harness','version','context','from','to','includeReview','embed'].filter(key => page[key]).map(key =>
     `<input type="hidden" name="${key}" value="${esc(page[key] === true ? 1 : page[key])}">`).join('');
   const jump = (id, name) => id ? scopeLink('/burst', {...page, id, offset:0, version:undefined}, name, 'button secondary') :
     `<span class="button disabled" aria-disabled="true">${name}</span>`;
@@ -234,4 +236,50 @@ function burstPage(data, q, transcriptLinks = [], {palette, registry = []} = {})
     ${pager('/burst',page,data.matched,events.length,'calls')}</div></section></div>`;
 }
 
-module.exports = {layout, overviewPage, burstsPage, burstPage, burstTable, timeLabel, esc, url, pager};
+function sessionTable(sessions, scope = {}) {
+  if (!sessions.length) return '<p class="empty">No sessions match this selection.</p>';
+  return `<div class="table-scroll"><table class="data-table"><thead><tr><th>Session</th><th>Bursts</th><th>Calls</th><th>GDLI errors</th><th>Latest GDLI activity (UTC)</th></tr></thead><tbody>${sessions.map(s => `<tr>
+    <td>${scopeLink('/session', {...scope, id:s.id, offset:0}, esc(s.title), 'burst-name')}<span class="row-sub">${harnessBadge(s.harness)}${s.threadId ? ' · One chat across playtests and idle gaps' : ' · Chat identity unavailable'}</span></td>
+    <td>${s.bursts.length}</td><td>${s.count}</td><td>${s.errors}</td><td>${timeLabel(s.through)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+function sessionsPage(data, q) {
+  return `<div class="page-head compact-head"><h1>Sessions</h1></div>${traceFilters('/sessions', q, data.range)}
+    <section class="panel" data-filter-results>${sessionTable(data.sessions, q)}${pager('/sessions', {...q, offset:data.offset, rows:data.rows}, data.matched, data.sessions.length, 'sessions')}</section>`;
+}
+
+function sessionPage(data, q, transcriptLinks = []) {
+  const s = data.session;
+  const page = {...liveScope(q), id:s.id, offset:data.offset, rows:data.rows};
+  const raw = transcriptLinks.map(link => `<a class="button secondary" href="${esc(url('/transcript', {token:link.token}))}" download>Download raw transcript</a>`).join('');
+  const startedAt = data.startedAt || [s.at, ...data.timeline.map(item => item.at)].filter(Boolean).sort()[0];
+  function elapsed(at) {
+    if (!Number.isFinite(Date.parse(at))) return '';
+    const ms = Math.max(0, Date.parse(at) - Date.parse(startedAt));
+    return `<time datetime="${esc(at)}" title="${esc(at)}">+${esc(duration(Math.floor(ms / 1000) * 1000).replace(/^0ms$/, '0s'))}</time>`;
+  }
+  function message(item) {
+    const speaker = item.kind === 'request' ? 'User' : 'Assistant';
+    return `<details open class="session-message ${item.kind === 'request' ? 'user-message' : 'assistant-message'}"><summary><strong>${speaker}</strong>${elapsed(item.at)}</summary><div class="session-message-text">${esc(item.text)}</div></details>`;
+  }
+  const history = data.timeline.flatMap(item => item.type === 'conversation' ? [item] : groupTimeline([item])).map(item => {
+    if (item.type === 'burst') {
+      const b = item.burst;
+      const href = url('/burst', {id:b.id, includeReview:q.includeReview});
+      const inline = url('/burst', {id:b.id, includeReview:q.includeReview, embed:true});
+      return `<li class="session-burst" id="session-${esc(b.id)}"><details data-inline-burst><summary><strong>Command burst · ${esc(b.alias)}</strong>${elapsed(b.at)}<span class="session-burst-count">${esc(callCount(b.count))} · ${b.outcomes.error || 0} errors</span></summary>
+        <div class="inline-burst-body"><div class="inline-burst-tools"><a href="${esc(href)}" target="_blank" rel="noopener">Open burst page ↗</a></div><iframe data-burst-src="${esc(inline)}" title="Command burst ${esc(b.alias)}" hidden></iframe><noscript><a href="${esc(href)}">View burst details</a></noscript></div></details></li>`;
+    }
+    const messages = item.messages || [];
+    const label = messages.length + (messages.length === 1 ? ' message' : ' messages');
+    return `<li class="session-conversation"><details open data-conversation-group><summary><strong>Conversation · ${label}</strong><span>${elapsed(messages[0]?.at)}${messages.length > 1 ? ' – ' + elapsed(messages.at(-1)?.at) : ''}</span></summary><div class="session-messages">${messages.map(message).join('')}</div></details></li>`;
+  }).join('');
+  return `<nav class="breadcrumbs" aria-label="Breadcrumb">${scopeLink('/sessions', liveScope(q), 'Sessions')}</nav>
+    <div class="page-head compact-head session-heading"><div><h1>${esc(s.title)}</h1><p class="meta">${harnessBadge(s.harness)} · ${esc(callCount(s.bursts.length, 'burst'))} · ${esc(callCount(s.count))} · ${esc(callCount(s.errors, 'GDLI error'))}</p></div>${raw}</div>
+    <div class="session-tools"><button type="button" class="button secondary" data-conversation-collapse>Collapse conversations</button><button type="button" class="button secondary" data-conversation-expand>Expand conversations</button><span class="muted">Times from chat start · Error counts are GDLI commands</span></div>
+    ${data.contextStatus !== 'available' ? '<p class="notice">The local conversation transcript is unavailable. Command bursts remain accessible.</p>' : ''}
+    <section class="panel" data-filter-results aria-label="Session conversation">${pager('/session', page, data.matched, data.timeline.length, 'sections', 'top')}
+      <ol class="session-timeline">${history}</ol>${pager('/session', page, data.matched, data.timeline.length, 'sections')}</section>`;
+}
+
+module.exports = {layout, overviewPage, burstsPage, burstPage, burstTable, sessionsPage, sessionPage, sessionTable, timeLabel, esc, url, pager};

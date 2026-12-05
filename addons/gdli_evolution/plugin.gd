@@ -1,8 +1,6 @@
 @tool
 extends EditorPlugin
 
-var _pipe: FileAccess
-var _reader: Thread
 var _notices := {}
 
 func _enter_tree() -> void:
@@ -19,33 +17,21 @@ func _start() -> void:
 		_notify("core", "Install the matching Godot Agent CLI add-on from this build.")
 		return
 	_show_notices()
+	# The detached listener writes receipts instead of owning an editor pipe.
+	# This timer only surfaces notices; it never schedules or owns Evolution work.
+	var notices := Timer.new()
+	notices.wait_time = 5.0
+	notices.timeout.connect(_show_notices)
+	add_child(notices)
+	notices.start()
 	var root := ProjectSettings.globalize_path("res://")
-	var script := ProjectSettings.globalize_path("res://addons/gdli_evolution/scheduler.js")
+	var script := ProjectSettings.globalize_path("res://addons/gdli_evolution/listener.js")
 	var node := OS.get_environment("GDLI_EVOLUTION_NODE")
-	var channel := OS.execute_with_pipe(node if not node.is_empty() else "node", [script, "watch", root], true)
-	if channel.is_empty():
+	# The editor bootstraps the shared listener; closing it leaves automatic work
+	# running. Explicit stop still cancels evaluators through the delivery fence.
+	var pid := OS.create_process(node if not node.is_empty() else "node", [script, "start", root])
+	if pid == -1:
 		_notify("node", "Could not start Node.js. Set GDLI_EVOLUTION_NODE to its executable path.")
-		return
-	_pipe = channel["stdio"]
-	_reader = Thread.new()
-	_reader.start(_receive.bind(_pipe))
-
-func _receive(pipe: FileAccess) -> void:
-	# Sleep on the OS pipe. The editor main thread only runs when the scheduler
-	# sends a notice. Closing the editor releases the subscriber's stdin.
-	while true:
-		var line := pipe.get_line()
-		if line.is_empty() or line == "stopped":
-			return
-		_receive_notice.call_deferred(line)
-
-func _receive_notice(line: String) -> void:
-	if not is_inside_tree():
-		return
-	var event: Variant = JSON.parse_string(line)
-	if event is Dictionary and not str(event.get("notice", "")).is_empty():
-		_notify(str(event.notice), str(event.notice))
-	_show_notices()
 
 func _notify(key: String, message: String) -> void:
 	if not _notices.has(key):
@@ -69,12 +55,3 @@ func _show_notices() -> void:
 			_notify("approval/" + finding_id, "Proposal " + finding_id + " is waiting for approval. Open Evolution in gdli traces dashboard, or run gdli-evolve status.")
 		elif result is Dictionary and result.get("job", "") == "blocked":
 			_notify("blocked/" + str(result.get("findingId", "")), str(result.get("reason", "Evolution work needs attention.")))
-
-func _exit_tree() -> void:
-	if _pipe != null:
-		_pipe.store_line("stop")
-		_pipe.flush()
-		if _reader != null and _reader.is_started():
-			_reader.wait_to_finish()
-		_pipe.close()
-		_pipe = null

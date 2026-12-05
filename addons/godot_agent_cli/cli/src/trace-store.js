@@ -73,6 +73,9 @@ function signalActivity(trace, phase) {
     fs.mkdirSync(path.dirname(file), {recursive:true});
     fs.writeFileSync(temp, JSON.stringify({id:trace.event.id, at:Date.now(), phase}), {mode:0o600});
     fs.renameSync(temp, file);
+    const listener = path.join(trace.root, 'addons', 'gdli_evolution', 'listener.js');
+    if (fs.existsSync(listener)) require(listener).start(trace.root, {automatic:true})
+      .catch(error => recordIssue(trace.root, 'start-evolution-listener', error, listener));
   } catch (error) { recordIssue(trace.root, 'notify-evolution', error, file); }
   finally { try { fs.rmSync(temp, {force:true}); } catch {} }
 }

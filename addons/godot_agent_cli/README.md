@@ -40,6 +40,6 @@ node addons/godot_agent_cli/cli/bin/gdli.js inspect --editor --depth 1
 
 GDLI records command metadata locally by default. After a gameplay command, run `gdli traces dashboard` and open the local URL it prints. This starts a small local server in your terminal. Leave it running while browsing and press Ctrl+C to stop it. You can also browse saved logs with Godot closed.
 
-Use **Overview** to find failed calls, **Bursts** to inspect related commands, and **Reviews** to follow findings back to their evidence. To freeze evidence yourself, run `gdli traces prepare` in a second terminal. Argument values are opt-in. [Harness setup and tracing guide](cli/docs/TRACING.md)
+Use **Overview** to find failed calls, **Sessions** to follow an agent chat across its bursts, **Bursts** to inspect related commands, and **Reviews** to follow findings back to their evidence. To freeze evidence yourself, run `gdli traces prepare` in a second terminal. Argument values are opt-in. [Harness setup and tracing guide](cli/docs/TRACING.md)
 
 When enabled, Evolution investigates this evidence and proposes improvements. In-scope changes with grounded acceptance evidence can land automatically; other candidates wait for your approval. `gdli status` warns about waiting proposals. The dashboard's **Evolution** page shows candidate diffs, approval controls, and the history of delivered changes with commit links. Follow the [Evolution quick start and walkthrough](../gdli_evolution/README.md) for scope, limits and monitoring behavior.

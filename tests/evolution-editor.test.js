@@ -10,7 +10,10 @@ const {godot, skip} = require('./godot');
 
 test('an opted-in editor catches up an idle session and excludes imports, experiment, and review sessions', {skip}, async t => {
   const project = fs.mkdtempSync(path.join(os.tmpdir(), 'gdli-editor-wake-'));
-  t.after(() => fs.rmSync(project, {recursive:true, force:true, maxRetries:5, retryDelay:100}));
+  t.after(async () => {
+    await require('../addons/gdli_evolution/listener').stop(project);
+    fs.rmSync(project, {recursive:true, force:true, maxRetries:5, retryDelay:100});
+  });
   for (const addon of ['godot_agent_cli', 'gdli_evolution']) {
     const src = path.resolve(__dirname, '../addons', addon);
     fs.cpSync(src, path.join(project, 'addons', addon), {recursive:true, filter:file => file !== path.join(src, 'dist')});
