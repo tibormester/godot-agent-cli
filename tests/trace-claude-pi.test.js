@@ -50,6 +50,25 @@ test('Claude binds only the direct invocation and follows the linked branch past
   assert.equal(claude.capture(env, session, home).toolCallId, undefined);
 });
 
+test('Claude binds a GDLI invocation that follows a leading cd, on both shells', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gdli-native-session-'));
+  t.after(() => fs.rmSync(home, {force:true, recursive:true}));
+  const input = {hook_event_name:'PreToolUse', permission_mode:'default', tool_name:'Bash', tool_use_id:'toolu_2', session_id:randomUUID(),
+    transcript_path:path.join(home, 'fake.jsonl'), effort:{level:'medium'}};
+  const run = command => hook({...input, tool_input:{command}}, home);
+  const bash = run('cd /c/Users/tibor/Desktop/game && gdli inspect --ui').hookSpecificOutput;
+  assert.match(bash.updatedInput.command, /^cd \/c\/Users\/tibor\/Desktop\/game && gdli --gdli-trace-call=\S+ inspect --ui$/);
+  const quoted = run('cd "C:\\game dir" && gdli status').hookSpecificOutput;
+  assert.match(quoted.updatedInput.command, /^cd "C:\\game dir" && gdli --gdli-trace-call=\S+ status$/);
+  const powershell = run('cd "C:\\game dir"\ngdli status').hookSpecificOutput;
+  assert.match(powershell.updatedInput.command, /^cd "C:\\game dir"\ngdli --gdli-trace-call=\S+ status$/);
+  const chained = run('cd a && cd b && gdli status').hookSpecificOutput;
+  assert.match(chained.updatedInput.command, /^cd a && cd b && gdli --gdli-trace-call=\S+ status$/);
+  // A cd that leads to something other than a direct GDLI invocation is still left alone.
+  assert.equal(run('cd /tmp && echo "mentions gdli but does not run it"'), undefined);
+  assert.equal(run('cd /tmp && timeout 20 gdli status'), undefined);
+});
+
 test('Claude conversation reader follows an edited message onto its live branch', async t => {
   const {home, session, file, write} = fixture(t);
   const row = (id, parent, role, content, at) =>

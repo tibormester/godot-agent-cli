@@ -26,6 +26,21 @@ function remember(session, agent, file, home) {
   } finally { fs.rmSync(tmp, {force:true}); }
 }
 
+// A `cd <dir> && `/`cd <dir>; `/`cd <dir>\n` lead-in is how both shells set the
+// working directory before most real invocations; skip any number of them to
+// find the actual command without parsing the rest of the shell grammar.
+const CD = /^cd\s+("[^"\r\n]+"|'[^'\r\n]+'|[^\s&;]+)\s*(?:&&|;|\r?\n)\s*/i;
+function skipCd(command) {
+  let rest = command, length = 0;
+  for (let guard = 0; guard < 8; guard++) {
+    const m = CD.exec(rest);
+    if (!m) break;
+    rest = rest.slice(m[0].length);
+    length += m[0].length;
+  }
+  return length;
+}
+
 function hook(input, home) {
   if (input.hook_event_name !== 'PreToolUse' || !['Bash', 'PowerShell'].includes(input.tool_name)) return;
   const command = input.tool_input?.command;
@@ -34,8 +49,10 @@ function hook(input, home) {
       typeof input.session_id !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(input.session_id)) return;
   // Bind only the first, literal GDLI invocation. Quoted shell examples,
   // substitutions, compound tails and scripts that launch GDLI are untouched.
-  const direct = /^\s*(?:&\s+)?(?:gdli(?:\.cmd|\.exe)?|node(?:\.exe)?\s+("[^"\r\n]+"|'[^'\r\n]+'|[A-Za-z0-9._:/\\-]+))(?=\s|$)/i.exec(command);
-  if (!direct || command.slice(direct[0].length).trimStart().startsWith('--gdli-trace-call=')) return;
+  const skipped = skipCd(command);
+  const rest = command.slice(skipped);
+  const direct = /^\s*(?:&\s+)?(?:gdli(?:\.cmd|\.exe)?|node(?:\.exe)?\s+("[^"\r\n]+"|'[^'\r\n]+'|[A-Za-z0-9._:/\\-]+))(?=\s|$)/i.exec(rest);
+  if (!direct || rest.slice(direct[0].length).trimStart().startsWith('--gdli-trace-call=')) return;
   if (direct[1]) {
     const script = direct[1].replace(/^["']|["']$/g, '');
     const entry = path.resolve(typeof input.cwd === 'string' ? input.cwd : '.', script).replace(/\\/g, '/');
@@ -52,7 +69,8 @@ function hook(input, home) {
     remember(input.session_id, agent, file, home);
   }
   const token = Buffer.from(JSON.stringify([input.session_id, input.tool_use_id, agent, input.effort?.level])).toString('base64url');
-  const commandWithId = direct[0] + ' --gdli-trace-call=' + token + command.slice(direct[0].length);
+  const matched = skipped + direct[0].length;
+  const commandWithId = command.slice(0, matched) + ' --gdli-trace-call=' + token + command.slice(matched);
   return {hookSpecificOutput: {hookEventName:'PreToolUse', updatedInput:{...input.tool_input, command:commandWithId}}};
 }
 
