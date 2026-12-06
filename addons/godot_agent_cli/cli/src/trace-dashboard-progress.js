@@ -13,7 +13,7 @@ const compactClaim = value => {
   const cut = text.lastIndexOf(' ', 149);
   return text.slice(0, cut > 75 ? cut : 149) + '…';
 };
-const stamp = value => value && Number.isFinite(Date.parse(value)) ? timeLabel(value) + ' UTC' : 'Not recorded';
+const stamp = value => value && Number.isFinite(Date.parse(value)) ? timeLabel(value) : 'Not recorded';
 
 function createProgress(root, view) {
   const progress = view.progress || readProgress(root, view.findings);

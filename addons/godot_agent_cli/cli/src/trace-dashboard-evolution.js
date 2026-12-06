@@ -273,7 +273,7 @@ function evolutionPage(root, view = readEvolution(root), progress) {
   body += `<div id="proposals">${section('Proposals', view.pending.map(row => proposal(row, base)).join('') || '<p class="empty">No proposals are waiting for approval.</p>')}</div>`;
   const changes = view.changes.map(({state, attempt}) => `<article class="evolution-card"><div class="evolution-card-head"><h3>${findingLink(state,concise(state.claim,150))}</h3>${badge(attempt.status)}</div>
     ${reviewContext.controls(state.id,attempt.number)}
-    <p>${timeLabel(attempt.landedAt)} UTC · Attempt ${esc(attempt.number)} · ${attempt.approval ? 'Human approved' : 'Automatic delivery'}</p>
+    <p>${timeLabel(attempt.landedAt)} · Attempt ${esc(attempt.number)} · ${attempt.approval ? 'Human approved' : 'Automatic delivery'}</p>
     <p>Delivered commit ${commit(attempt.projectRevision, base, url('/evolution/diff',{id:state.id,attempt:attempt.number}))}</p><p>${diffLink(state, attempt)}</p>${filesSummary(attempt)}
     ${verificationText(attempt, state)}<details><summary>Inspect delivered commit in terminal</summary>${command('git show ' + attempt.projectRevision + ' --')}</details>
     <details><summary>Recorded prediction</summary><pre>${esc(JSON.stringify(attempt.prediction, null, 2))}</pre></details></article>`).join('');

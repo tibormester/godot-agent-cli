@@ -76,9 +76,9 @@ function burstTable(bursts, q = {}) {
       <td>${harnessBadge(b.header.harness)} ${b.header.harness === 'human' ? '' : effortBadge(b.header.reasoning)}<span class="row-sub">${esc(b.header.model || (b.header.harness === 'human' ? '' : 'Model unknown'))}</span></td>
       <td data-label="Calls" class="number">${esc(b.count)}</td>
       <td data-label="Errors" class="number">${errors ? scopeLink('/burst', {...detail, outcome:'error'}, esc(errors), 'error') : '<span class="muted">0</span>'}</td>
-      <td data-label="UTC">${timeLabel(b.at)}</td></tr>`;
+      <td data-label="Started">${timeLabel(b.at)}</td></tr>`;
   }).join('');
-  return `<div class="table-scroll" data-burst-table${bursts.length ? '' : ' hidden'}><table class="data-table burst-list"><thead><tr><th scope="col">Burst</th><th scope="col">Agent settings</th><th scope="col" class="number">Calls</th><th scope="col" class="number">Errors</th><th scope="col">Started (UTC)</th></tr></thead><tbody>${body}</tbody></table></div>
+  return `<div class="table-scroll" data-burst-table${bursts.length ? '' : ' hidden'}><table class="data-table burst-list"><thead><tr><th scope="col">Burst</th><th scope="col">Agent settings</th><th scope="col" class="number">Calls</th><th scope="col" class="number">Errors</th><th scope="col">Started</th></tr></thead><tbody>${body}</tbody></table></div>
     <p class="empty" data-burst-empty${bursts.length ? ' hidden' : ''}>No bursts match this selection.</p>`;
 }
 
@@ -88,10 +88,10 @@ function liveScope(q) {
 }
 
 function dateField(name, title, value, at) {
-  const [day, clock] = new Date(at).toISOString().slice(0, 16).split('T');
+  const [day, clock] = time.iso(at).split('T');
   const [hour, minute] = clock.split(':');
   return `<div class="date-time" data-date-time data-fallback="${day}T${clock}">
-    <label for="filter-${name}">${title} (UTC)</label>
+    <label for="filter-${name}">${title}</label>
     <div class="date-input"><input type="text" id="filter-${name}" name="${name}" data-date-text value="${esc(value)}" placeholder="${esc(time.label(at))}" aria-describedby="trace-time-help" maxlength="32" autocomplete="off" spellcheck="false">
       <button type="button" class="calendar-toggle" aria-label="Choose ${title.toLowerCase()} date and time" data-calendar-toggle aria-controls="${name}-calendar" aria-expanded="false">
         <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="14" height="12" rx="2"/><path d="M6 3v4m8-4v4M3 9h14"/></svg>
@@ -215,7 +215,7 @@ function burstPage(data, q, transcriptLinks = [], {palette, registry = []} = {})
     `<span class="command-count" data-command-count><code>${colors.tag(verb, b.verbOrigins.get(verb))}</code> ×${count}</span>`).join('');
   return `<div class="burst-detail"><nav class="breadcrumbs" aria-label="Breadcrumb">${back}</nav>
     <div class="page-head compact-head"><div><h1>${esc(b.alias || aliasFor(b.id))}</h1>
-    <p class="meta">${timeLabel(b.at)} UTC · ${durationLabel(b.durationMs)}${publication} · ${settingsHtml(b.header.harness, b.header)}</p></div>
+    <p class="meta">${timeLabel(b.at)} · ${durationLabel(b.durationMs)}${publication} · ${settingsHtml(b.header.harness, b.header)}</p></div>
     <nav class="burst-nav" data-burst-nav aria-label="Chronological burst navigation">${jump(data.previousBurst, '← Previous burst')}${jump(data.nextBurst, 'Next burst →')}</nav></div>
     ${burstPurpose(b) ? '<p class="burst-purpose">' + esc(burstPurpose(b)) + '</p>' : ''}
     <section class="panel">
@@ -238,7 +238,7 @@ function burstPage(data, q, transcriptLinks = [], {palette, registry = []} = {})
 
 function sessionTable(sessions, scope = {}) {
   if (!sessions.length) return '<p class="empty">No sessions match this selection.</p>';
-  return `<div class="table-scroll"><table class="data-table"><thead><tr><th>Session</th><th>Bursts</th><th>Calls</th><th>GDLI errors</th><th>Latest GDLI activity (UTC)</th></tr></thead><tbody>${sessions.map(s => `<tr>
+  return `<div class="table-scroll"><table class="data-table"><thead><tr><th>Session</th><th>Bursts</th><th>Calls</th><th>GDLI errors</th><th>Latest GDLI activity</th></tr></thead><tbody>${sessions.map(s => `<tr>
     <td>${scopeLink('/session', {...scope, id:s.id, offset:0}, esc(s.title), 'burst-name')}<span class="row-sub">${harnessBadge(s.harness)}${s.threadId ? ' · One chat across playtests and idle gaps' : ' · Chat identity unavailable'}</span></td>
     <td>${s.bursts.length}</td><td>${s.count}</td><td>${s.errors}</td><td>${timeLabel(s.through)}</td></tr>`).join('')}</tbody></table></div>`;
 }

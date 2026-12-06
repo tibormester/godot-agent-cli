@@ -47,7 +47,7 @@ function index(headers,states,packets) {
   return {groups,unassigned:packets.filter(p=>!referenced.has(p.id))};
 }
 function packetRows(rows) {
-  return `<div class="table-scroll"><table class="data-table review-attempt-table"><thead><tr><th>Step</th><th>Evidence</th><th>Calls</th><th>Evaluator</th><th>Saved (UTC)</th></tr></thead><tbody>${[...rows.values()].sort((a,b)=>(a.packet.at || '').localeCompare(b.packet.at || '')).map(({packet,roles})=>
+  return `<div class="table-scroll"><table class="data-table review-attempt-table"><thead><tr><th>Step</th><th>Evidence</th><th>Calls</th><th>Evaluator</th><th>Saved</th></tr></thead><tbody>${[...rows.values()].sort((a,b)=>(a.packet.at || '').localeCompare(b.packet.at || '')).map(({packet,roles})=>
     `<tr><td>${esc([...roles].join(' / '))}</td><td>${packetLink(packet.id)}${packet.missing ? '<span class="row-sub error">Packet unavailable</span>' : ''}</td><td>${esc(packet.calls ?? '—')}</td><td>${evaluator(packet.execution)}</td><td>${packet.at ? timeLabel(packet.at) : '—'}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function render(root,page,allHeaders,view,progress) {
@@ -62,7 +62,7 @@ function render(root,page,allHeaders,view,progress) {
     });
     const runs=attempts.filter(a=>a.key!=='intake').reduce((sum,a)=>sum+a.rows.size,0);
     return `<article class="review-finding-group"><div class="evolution-card-head"><h3><a href="${esc(url('/finding',{id:f.id}))}">${esc(f.claim)}</a></h3>${progress?.findingStatus(f.id) || ''}</div>
-      <p class="meta">${runs} experiment ${runs===1 ? 'packet' : 'packets'} · Updated ${timeLabel(updated)} UTC</p>
+      <p class="meta">${runs} experiment ${runs===1 ? 'packet' : 'packets'} · Updated ${timeLabel(updated)}</p>
       ${attempts.map(group=>`<details class="review-attempt"><summary>${esc(group.label)}${group.status ? ` · ${esc(label(group.status))}` : ''}<span class="meta"> · ${group.rows.size} ${group.rows.size===1 ? 'packet' : 'packets'}</span></summary>${packetRows(group.rows)}</details>`).join('')}
       <p><a href="${esc(url('/finding',{id:f.id})+'#evolution-decision')}">Open finding and decision history</a></p></article>`;
   }).join('');

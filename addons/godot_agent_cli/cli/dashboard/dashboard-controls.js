@@ -75,7 +75,7 @@
     let stamp = field.dataset.fallback;
     try {
       const range = window.gdliTime.range(form.elements.from.value, form.elements.to.value);
-      stamp = new Date(text.name === 'from' ? range.start : range.through).toISOString().slice(0, 16);
+      stamp = window.gdliTime.iso(text.name === 'from' ? range.start : range.through);
     } catch {}
     const [day, clock] = stamp.split('T');
     const [hour, minute] = clock.split(':');

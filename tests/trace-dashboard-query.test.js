@@ -13,7 +13,9 @@ function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gdli-dashboard-query-'));
   t.after(() => fs.rmSync(root, {recursive:true, force:true}));
   const base = Date.now() - 60 * 60 * 1000;
-  const day = new Date(base).toISOString().slice(0, 10);
+  // The "from" filter now parses a bare date as local midnight, not the UTC calendar day.
+  const local = new Date(base);
+  const day = local.getFullYear() + '-' + String(local.getMonth() + 1).padStart(2, '0') + '-' + String(local.getDate()).padStart(2, '0');
   function write(source, i, values = {}) {
     const row = {id:randomUUID(), at:new Date(base + i * 1000).toISOString(),
       source, harness:'human', gdliSession:'default', target:'game', verb:'inspect',
@@ -162,7 +164,7 @@ test('explicit refresh rebuilds in-place edits and frozen packet browsing retain
   assert.equal(q.list({packet:packet.id,outcome:'error'}).matched,1);
   assert.equal((await q.detail({packet:packet.id,burst:id,version:first.version})).burst.events[0].outcome,'ok');
   await assert.rejects(q.detail({burst:id}),/Unknown burst/);
-  assert.throws(() => q.list({from:'2025-02-30'}),/UTC date/);
+  assert.throws(() => q.list({from:'2025-02-30'}),/date and time/);
   assert.throws(() => q.list({rows:500}),/Page size/);
 });
 
@@ -177,7 +179,10 @@ test('rolling dates, minute boundaries and chronological navigation respect the 
   const listed = q.list();
   assert.equal(listed.matched, 2);
   assert.equal(q.list({includeReview:true}).matched, 4);
-  assert.equal(q.list({from:older.at.slice(0, 10)}).matched, 3);
+  // The "from" filter parses a bare date as local midnight, not the UTC calendar day.
+  const olderLocal = new Date(Date.parse(older.at));
+  const olderDay = olderLocal.getFullYear() + '-' + String(olderLocal.getMonth() + 1).padStart(2, '0') + '-' + String(olderLocal.getDate()).padStart(2, '0');
+  assert.equal(q.list({from:olderDay}).matched, 3);
   const [next, previous] = listed.bursts;
   const page = await q.detail({burst:next.id});
   assert.equal(page.previousBurst, previous.id);
@@ -189,10 +194,13 @@ test('rolling dates, minute boundaries and chronological navigation respect the 
 
   const {range, matches} = require('../addons/godot_agent_cli/cli/dashboard/dashboard-time');
   const now = Date.parse('2027-01-01T00:05:00Z');
+  // "Dec 31, 23:58" etc. have no explicit zone, so they resolve in this process's local time.
   assert.deepEqual(range('Dec 31, 23:58', 'Jan 1, 00:01', now), {
-    start:Date.parse('2026-12-31T23:58:00Z'), through:Date.parse('2027-01-01T00:01:59.999Z')
+    start:new Date(2026, 11, 31, 23, 58).getTime(), through:new Date(2027, 0, 1, 0, 1, 59, 999).getTime()
   });
-  const explicit = range('12/03 19:00 2025', '2025-12-03T19:00Z', now);
+  // A bare "from" (local) and a literal-Z "to" (UTC) are different zones, so keep them days apart
+  // to stay ordered regardless of this machine's offset.
+  const explicit = range('12/03 00:00 2025', '2025-12-10T19:00Z', now);
   assert.equal(matches(explicit.through, explicit.through, explicit), true);
   assert.equal(matches(explicit.through + 1, explicit.through + 1, explicit), false);
   assert.equal(matches(explicit.start - 1000, explicit.start, explicit), true);

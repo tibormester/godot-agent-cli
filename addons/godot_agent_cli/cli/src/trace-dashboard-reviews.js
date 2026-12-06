@@ -22,7 +22,7 @@ function table(columns, rows, empty) {
 }
 
 function findingsTable(items, empty, progress) {
-  return table(['Finding', ...(progress ? ['Evolution'] : []), 'Latest entry', 'Updated (UTC)'], items.map(f => [
+  return table(['Finding', ...(progress ? ['Evolution'] : []), 'Latest entry', 'Updated'], items.map(f => [
     link('/finding', {id: f.id}, f.claim),
     ...(progress ? [progress.findingStatus(f.id)] : []),
     esc(f.latestKind || 'Original claim'), timeLabel(f.at),
@@ -45,7 +45,7 @@ function reviewsIndex(root, q, progress, evolutionView) {
       evolutionView || require('./trace-dashboard-evolution').readEvolution(root),progress);
   } else {
     page = packetPage(root, range);
-    contents = table(['Packet','Kind', 'Calls', 'Review', 'Prepared (UTC)'], page.items.map(p => [
+    contents = table(['Packet','Kind', 'Calls', 'Review', 'Prepared'], page.items.map(p => [
       link('/packet', {id: p.id}, p.alias),p.source==='experiment' ? 'Experiment' : p.source==='development' ? 'Development evidence' : esc(p.source), esc(p.calls), progress ? progress.packetStatus(p) : p.finished ? 'Reviewed' : 'Open', timeLabel(p.at),
     ]), 'No evidence packets on this page. Prepare one with gdli traces prepare.');
   }
@@ -59,7 +59,7 @@ function packetDetail(root, q, queries, progress) {
   const {packet, matched, bursts} = queries.list({packet: q.id, offset: q.offset, rows: q.rows, refresh: q.refresh});
   const title = aliasFor(packet.id);
   let body = `<nav class="breadcrumbs" aria-label="Breadcrumb">${link('/reviews', {tab: 'packets'}, 'Reviews')} / Packet</nav>
-    <div class="page-head"><div><h1>${esc(title)}</h1><p class="meta">${timeLabel(packet.at)} UTC · ${esc(callCount(packet.calls))} · ${isFinished(root, packet) ? 'Reviewed' : 'Open'}</p>
+    <div class="page-head"><div><h1>${esc(title)}</h1><p class="meta">${timeLabel(packet.at)} · ${esc(callCount(packet.calls))} · ${isFinished(root, packet) ? 'Reviewed' : 'Open'}</p>
     ${packet.feature ? `<p>${esc(packet.feature)}</p>` : ''}</div></div>`;
   body += reviewContext.controls(packet.id);
   const members = burstTable(bursts, {packet: packet.id});
@@ -93,13 +93,13 @@ function findingDetail(root, q, progress) {
   const f = finding(root, q.id);
   const title = aliasFor(f.id);
   let body = `<nav class="breadcrumbs" aria-label="Breadcrumb">${link('/reviews', {tab: 'findings'}, 'Reviews')} / Finding</nav>
-    <div class="page-head"><div><h1>${esc(title)}</h1><p class="meta">${timeLabel(f.at)} UTC${f.by ? ' · ' + esc(f.by) : ''}</p></div></div>`;
+    <div class="page-head"><div><h1>${esc(title)}</h1><p class="meta">${timeLabel(f.at)}${f.by ? ' · ' + esc(f.by) : ''}</p></div></div>`;
   body += reviewContext.controls(f.id);
   body += progress?.findingDetail(f.id) || '';
   body += section('Original claim', `<p class="review-text">${esc(f.claim)}</p>${f.note ? `<p class="review-text">${esc(f.note)}</p>` : ''}${citations(f)}${savedExcerpts(f, f.packetId)}`);
   if (f.warnings?.length) body += `<p class="meta">${f.warnings.map(esc).join(' · ')}</p>`;
   const revisions = f.revisions.map(r => `<article><h3>${esc([r.kind, r.verdict || r.disposition].filter(Boolean).join(' · '))}</h3>
-    <p class="meta">${timeLabel(r.at)} UTC${r.by ? ' · ' + esc(r.by) : ''}</p><p class="review-text">${esc(r.note)}</p>
+    <p class="meta">${timeLabel(r.at)}${r.by ? ' · ' + esc(r.by) : ''}</p><p class="review-text">${esc(r.note)}</p>
     ${citations(r)}${savedExcerpts(r, r.packetId || f.packetId)}</article>`).join('');
   body += section('Revision history', revisions || '<p class="empty">No revisions recorded.</p>');
   return {title, body};
