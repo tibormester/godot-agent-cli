@@ -105,7 +105,9 @@ function context(root, q, origin, view) {
     let missing='';
     try {
       const entry=archive.lookup(root,id);
-      commands.push(command('cat',path.relative(root,archive.packetFile(root,entry.source,entry.slot))));
+      // These commands are pasted into sh; keep the path POSIX-style even when
+      // this dashboard itself runs on Windows, where path.relative uses '\'.
+      commands.push(command('cat',path.relative(root,archive.packetFile(root,entry.source,entry.slot)).split(path.sep).join('/')));
     } catch {missing=' (saved packet unavailable in this checkout)';}
     rows.push('',`${item.labels.join(', ')}: ${id}${missing}`,link('/packet',{id}),block(commands));
   }

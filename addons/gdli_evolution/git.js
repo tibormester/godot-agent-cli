@@ -3,7 +3,9 @@ const path = require('node:path');
 const {spawnSync} = require('node:child_process');
 
 function run(cwd, args, options = {}) {
-  return spawnSync('git', args, {cwd, encoding:'utf8', windowsHide:true, maxBuffer:16 * 1024 * 1024, ...options});
+  // Worktrees nested under a long temp path can exceed Windows' 260-char MAX_PATH
+  // during checkout/removal; this config is a no-op off Windows.
+  return spawnSync('git', ['-c', 'core.longpaths=true', ...args], {cwd, encoding:'utf8', windowsHide:true, maxBuffer:16 * 1024 * 1024, ...options});
 }
 function git(cwd, ...args) {
   const result = run(cwd, args);

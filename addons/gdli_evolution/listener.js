@@ -1,6 +1,7 @@
 // One detached, machine-local scheduler per project. Ownership never authorizes
 // signalling a PID read from disk; shutdown uses the listener's private token.
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const {spawn} = require('node:child_process');
 const {randomUUID} = require('node:crypto');
@@ -77,6 +78,10 @@ async function run(root) {
     projectWatcher?.close();
     await subscription?.close();
     cleanup();
+    // Windows pins this process's cwd (spawned with cwd:root) until it exits;
+    // stepping out releases the project directory immediately instead of
+    // leaving a caller's post-stop cleanup racing this process's teardown.
+    try { process.chdir(os.tmpdir()); } catch {}
   })().catch(error => { console.error(error); process.exitCode = 1; cleanup(); });
   try {
     const acquired = await withModeLock(root, 'listener', 'evolution', async () => {

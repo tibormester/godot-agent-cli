@@ -72,7 +72,8 @@ test('one npm tarball and Godot ZIP ship the same optional plugin and vendored r
   const archive = path.join(core, 'dist', name);
   const unpacked = path.join(dir, 'npm');
   fs.mkdirSync(unpacked);
-  execFileSync('tar', ['-xzf', archive + '.tgz', '-C', unpacked], {windowsHide:true});
+  const toTar = p => p.split(path.sep).join('/');
+  execFileSync('tar', ['--force-local', '-xzf', toTar(archive + '.tgz'), '-C', toTar(unpacked)], {windowsHide:true});
   const pkg = path.join(unpacked, 'package');
   const bins = JSON.parse(fs.readFileSync(path.join(pkg, 'package.json'))).bin;
   const game = path.join(dir, 'game');

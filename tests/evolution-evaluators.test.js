@@ -78,7 +78,7 @@ test('model changes invalidate cached work and invocation receipts keep the orig
 
 test('settings endpoint is authenticated, preserves unrelated config and rejects stale or unsafe saves',async t=>{
  const root=fixture(t),dir=path.join(root,'addons/gdli_evolution');fs.mkdirSync(path.dirname(dir),{recursive:true});
- fs.cpSync(path.resolve('addons/gdli_evolution'),dir,{recursive:true});fs.symlinkSync(path.resolve('addons/godot_agent_cli'),path.join(root,'addons/godot_agent_cli'),'dir');
+ fs.cpSync(path.resolve('addons/gdli_evolution'),dir,{recursive:true});fs.symlinkSync(path.resolve('addons/godot_agent_cli'),path.join(root,'addons/godot_agent_cli'),process.platform==='win32'?'junction':'dir');
  const config={limits:{maxJobsPerDay:null},delivery:{mode:'review'},minBursts:31};writeJSON(path.join(root,'.gdli/evolution/config.json'),config);
  const dashboard=await startDashboard(root,{port:0});t.after(dashboard.close);
  const html=await(await fetch(dashboard.url+'evolution')).text(), token=html.match(/data-token="([a-f0-9]{64})"/)[1];

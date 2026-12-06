@@ -51,11 +51,15 @@ test('candidate staging tolerates ignored Godot output and excludes runtime file
   write('.gitignore','.godot/\n'); // Trace output need not be ignored to be excluded.
   write('.godot/imported/cache','generated');
   write('.gdli/traces/events/private.json','runtime');
-  write('tests/literal[1]\ncase.cjs','// regression\n');
+  // Windows forbids control characters (like \n) in filenames at the OS level,
+  // with no long-path escape; substitute a still-exotic but Windows-legal name
+  // there so the bracket/pathspec coverage survives without the literal newline.
+  const literal = process.platform==='win32' ? 'tests/literal[1] case.cjs' : 'tests/literal[1]\ncase.cjs';
+  write(literal,'// regression\n');
   fs.rmSync(path.join(work.cwd,'addons/combat/gdli_module.gd'));
   const candidate=repo.pinCandidate(f.root,work,f.base,'generated-output');
   const changes=repo.candidateDiff(f.root,f.base,candidate);
-  assert.deepEqual(changes.map(file=>file.path).sort(),['.gitignore','addons/combat/gdli_module.gd','tests/literal[1]\ncase.cjs']);
+  assert.deepEqual(changes.map(file=>file.path).sort(),['.gitignore','addons/combat/gdli_module.gd',literal]);
   assert.equal(changes.find(file=>file.path==='addons/combat/gdli_module.gd').status,'D');
   repo.release(f.root,work);
 });

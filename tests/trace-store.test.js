@@ -20,8 +20,16 @@ function project(t) {
   return root;
 }
 
+// Harness markers this suite doesn't intend to set leak in from whatever
+// shell happens to run these tests (e.g. a Claude Code or Codex session
+// developing GDLI itself sets its own CLAUDECODE/CODEX_* vars); without
+// clearing them first, trace-harness.js's real multiple-harness-detected
+// guard fires here instead of the single harness each test means to select.
+// Mirrors the sanitizing filter trace-harness.test.js already uses.
+const harnessMarker = /^(?:CODEX_|CLAUDE|OPENCODE|PI_|AI_AGENT$)/i;
 async function call(cwd, args, extraEnv = {}) {
   const env = { ...process.env, ...extraEnv };
+  for (const key of Object.keys(env)) if (harnessMarker.test(key) && !Object.hasOwn(extraEnv, key)) delete env[key];
   try {
     const { stdout, stderr } = await exec(process.execPath, [cli, ...args], { cwd, env, windowsHide: true });
     return { stdout, stderr, code: 0 };

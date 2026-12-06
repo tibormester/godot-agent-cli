@@ -87,7 +87,7 @@ test('HTTP decisions survive dashboard shutdown and a fresh page reports saved s
   const installed=path.join(f.root,'addons/gdli_evolution');
   fs.mkdirSync(path.dirname(installed),{recursive:true});
   fs.cpSync(path.resolve('addons/gdli_evolution'),installed,{recursive:true});
-  fs.symlinkSync(path.resolve('addons/godot_agent_cli'),path.join(f.root,'addons/godot_agent_cli'),'dir');
+  fs.symlinkSync(path.resolve('addons/godot_agent_cli'),path.join(f.root,'addons/godot_agent_cli'),process.platform==='win32'?'junction':'dir');
   fs.writeFileSync(path.join(installed,'worker.js'),`
     const fs=require('node:fs'),path=require('node:path');
     const {setTimeout:delay}=require('node:timers/promises');

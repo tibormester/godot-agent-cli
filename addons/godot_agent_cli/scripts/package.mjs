@@ -18,7 +18,12 @@ try {
   // when installed. AssetLib expects that layout directly in its ZIP.
   const payload = path.join(staging, 'npm-payload');
   fs.mkdirSync(payload);
-  execFileSync('tar', ['-xzf', path.join(dist, pkg.filename), '-C', payload], {windowsHide:true});
+  // --force-local: a Windows drive-letter path ("C:\...") otherwise reads as a
+  // remote host spec to GNU tar, which then tries to open an rsh connection.
+  // Forward slashes: this tar build also misparses '\' runs that look like
+  // escapes (e.g. "...\npm-payload") inside a native Windows path argument.
+  const toTar = p => p.split(path.sep).join('/');
+  execFileSync('tar', ['--force-local', '-xzf', toTar(path.join(dist, pkg.filename)), '-C', toTar(payload)], {windowsHide:true});
   for (const { path: relative } of pkg.files) {
     const target = relative.startsWith('dist/gdli_evolution/')
       ? path.join(staging, 'addons', relative.slice('dist/'.length))

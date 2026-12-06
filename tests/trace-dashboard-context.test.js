@@ -16,7 +16,7 @@ function fixture(t) {
   fs.writeFileSync(path.join(root,'project.godot'),'config_version=5');
   fs.mkdirSync(path.join(root,'addons/gdli_evolution'),{recursive:true});
   fs.writeFileSync(path.join(root,'addons/gdli_evolution/lifecycle.js'),'module.exports=require('+JSON.stringify(require.resolve('../addons/gdli_evolution/lifecycle'))+');');
-  fs.symlinkSync(path.resolve('addons/godot_agent_cli'),path.join(root,'addons/godot_agent_cli'),'dir');
+  fs.symlinkSync(path.resolve('addons/godot_agent_cli'),path.join(root,'addons/godot_agent_cli'),process.platform==='win32'?'junction':'dir');
   const packet=review.prepare(root,[{id:randomUUID(),at:new Date().toISOString(),durationMs:1,source:'development',harness:'human',verb:'inspect',target:'game',outcome:'error'}]);
   const recorded=review.record(root,{packetId:packet.id,burstIds:[packet.bursts[0].id],claim:'Held modifiers do not match <input> state.'});
   const finding=review.finding(root,recorded.id);
@@ -47,7 +47,14 @@ test('finding handoffs summarize exact review scope with portable, safely quoted
   assert.match(text,/does not approve delivery/);
   assert.doesNotMatch(text,/--note|data-token|X-GDLI-Console/);
   const cd=text.split('\n').find(line=>line.startsWith('cd -- '));
-  assert.equal(execFileSync('sh',['-c',cd+'\npwd'],{encoding:'utf8'}).trim(),fs.realpathSync(f.root));
+  const native=fs.realpathSync(f.root);
+  // sh itself is the portability check here. On a real POSIX host `sh` never
+  // rewrites a path; on Windows it's Git's MSYS sh, which maps known mounts
+  // (like the real TEMP directory) to a POSIX view, e.g. '/tmp/...'. Resolve
+  // the expectation through that same mapping so the round trip is exact
+  // instead of comparing a native path against the shell's own POSIX view of it.
+  const expected=process.platform==='win32' ? execFileSync('cygpath',['-u',native],{encoding:'utf8'}).trim() : native;
+  assert.equal(execFileSync('sh',['-c',cd+'\npwd'],{encoding:'utf8'}).trim(),expected);
   const command=text.split('\n').find(line=>line.startsWith("'node'") && line.includes("'findings'"));
   const output=JSON.parse(execFileSync('sh',['-c',cd+'\n'+command],{encoding:'utf8',env:{...process.env,NODE_NO_WARNINGS:'1'}}));
   assert.ok(JSON.stringify(output).includes(f.finding.claim));
