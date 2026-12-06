@@ -50,6 +50,46 @@ test('Claude binds only the direct invocation and follows the linked branch past
   assert.equal(claude.capture(env, session, home).toolCallId, undefined);
 });
 
+test('Claude conversation reader follows an edited message onto its live branch', async t => {
+  const {home, session, file, write} = fixture(t);
+  const row = (id, parent, role, content, at) =>
+    ({uuid:id, parentUuid:parent, sessionId:session, type:role, message:{model:'model-x', content}, timestamp:at});
+  const u1 = row('u1', null, 'user', 'Fix the bug', '2026-01-01T00:00:00.000Z');
+  const fork = row('fork', 'u1', 'user', 'WRONG BRANCH', '2026-01-01T00:00:01.000Z');
+  const forkReply = row('forkReply', 'fork', 'assistant', 'ALSO WRONG BRANCH', '2026-01-01T00:00:02.000Z');
+  const a1 = row('a1', 'u1', 'assistant',
+    [{type:'text', text:'Looking into it'}, {type:'tool_use', id:'toolu_1', name:'Bash', input:{command:'ls'}}], '2026-01-01T00:00:03.000Z');
+  const r1 = row('r1', 'a1', 'user', [{type:'tool_result', tool_use_id:'toolu_1', content:'ok'}], '2026-01-01T00:00:04.000Z');
+  const a2 = row('a2', 'r1', 'assistant', [{type:'text', text:'Fixed it'}], '2026-01-01T00:00:05.000Z');
+  write([u1, fork, forkReply, a1, r1, a2]);
+  const input = {hook_event_name:'PreToolUse', permission_mode:'default', tool_name:'Bash', tool_use_id:'toolu_1', session_id:session,
+    transcript_path:file, effort:{level:'high'}, tool_input:{command:'gdli inspect'}};
+  hook(input, home); // Establishes the main-transcript pointer the same way a real call would.
+  const result = await claude.readConversation(session, {userHome:home, claudeHome:home});
+  assert.equal(result.status, 'available');
+  assert.deepEqual(result.messages.map(m => [m.kind, m.text]), [
+    ['request', 'Fix the bug'], ['commentary', 'Looking into it'], ['commentary', 'Fixed it'],
+  ]);
+  assert.doesNotMatch(JSON.stringify(result.messages), /WRONG BRANCH/);
+  assert.deepEqual(result.archives, [{file, kind:'jsonl'}]);
+  assert.equal((await claude.readConversation('not-a-real-session-' + randomUUID(), {userHome:home, claudeHome:home})).status, 'unavailable');
+});
+
+test('Claude conversation reader falls back to the local project store without a pointer', async t => {
+  const {home, session} = fixture(t);
+  const dir = path.join(home, 'projects', 'some-project');
+  fs.mkdirSync(dir, {recursive:true});
+  const file = path.join(dir, session + '.jsonl');
+  const row = (id, parent, role, content, at) =>
+    ({uuid:id, parentUuid:parent, sessionId:session, type:role, message:{model:'model-x', content}, timestamp:at});
+  fs.writeFileSync(file, [row('u', null, 'user', 'Hello', '2026-01-01T00:00:00.000Z'),
+    row('a', 'u', 'assistant', [{type:'text', text:'Hi there'}], '2026-01-01T00:00:01.000Z')]
+    .map(r => JSON.stringify(r)).join('\n'));
+  const result = await claude.readConversation(session, {userHome:home, claudeHome:home});
+  assert.equal(result.status, 'available');
+  assert.deepEqual(result.messages.map(m => [m.kind, m.text]), [['request', 'Hello'], ['commentary', 'Hi there']]);
+});
+
 test('Pi carries native IDs into concurrent shell trees and reads only the ancestor branch', async t => {
   const {home, session, file, write} = fixture(t);
   const {default:extension} = await import('../addons/godot_agent_cli/cli/harnesses/pi.mjs');

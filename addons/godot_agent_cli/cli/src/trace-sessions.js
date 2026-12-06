@@ -7,6 +7,7 @@ const path = require('node:path');
 const {labelFor} = require('./trace-harness');
 const {readOnly} = require('./trace-sqlite');
 const {readConversation} = require('./trace-context');
+const {readConversation: readClaudeConversation} = require('./trace-claude');
 const {publicText} = require('./trace-public');
 
 function sessionId(burst) {
@@ -73,8 +74,10 @@ function attachTitles(sessions, options = {}) {
 }
 
 async function sessionTimeline(session, options = {}) {
-  const conversation = session.harness === 'codex' && session.threadId ?
-    await readConversation(session.threadId, options) : {status:'unavailable', messages:[]};
+  const thread = session.threadId || '';
+  const conversation = session.harness === 'codex' && thread ? await readConversation(thread, options) :
+    session.harness === 'claude' && thread.startsWith('claude:') ?
+      await readClaudeConversation(thread.slice('claude:'.length), options) : {status:'unavailable', messages:[]};
   const timeline = conversation.messages.map(message => ({...message, type:'message'}));
   for (const burst of session.bursts) timeline.push({type:'burst', at:burst.at, burst});
   timeline.sort((a, b) => {

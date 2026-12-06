@@ -1,10 +1,99 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const readline = require('node:readline');
 const {binding} = require('./trace-shell-binding');
 const {agentKey, locator} = require('../harnesses/claude/hook.cjs');
 const {scanTree, mergeTrees} = require('./trace-session-tree');
 const {publicText} = require('./trace-public');
+
+// Shared by the targeted tool-call scan below and the full-conversation scan.
+function decodeNode(row, session) {
+  if (row?.sessionId !== session || !row.uuid) return;
+  const m = row.message, role = row.type;
+  const node = {id:row.uuid, parent:row.parentUuid, at:row.timestamp};
+  if (!m || !['assistant','user'].includes(role) || row.isMeta || row.isCompactSummary || row.isApiErrorMessage) {
+    node.boundary = row.subtype === 'compact_boundary' || Boolean(row.isCompactSummary);
+    return node;
+  }
+  node.role = role;
+  const blocks = Array.isArray(m.content) ? m.content : [];
+  const uses = blocks.filter(b => b?.type === 'tool_use');
+  node.calls = uses.filter(b => ['Bash','PowerShell'].includes(b.name)).map(b => b.id);
+  node.foreign = uses.length !== node.calls.length;
+  node.results = blocks.filter(b => b?.type === 'tool_result').map(b => ({id:b.tool_use_id, failed:b.is_error === true}));
+  const content = typeof m.content === 'string' ? [m.content] : blocks.filter(b => b?.type === 'text').map(b => b.text);
+  for (const text of content) {
+    if (typeof text !== 'string' || /<\/?(?:system-reminder|local-command|command-message|task-notification|teammate-message)\b/i.test(text)) continue;
+    node.text = publicText(text, role === 'user');
+    if (node.text) break;
+  }
+  return node;
+}
+
+// True if a is at least as recent as b, by timestamp and then by file order.
+function laterThan(a, b) {
+  if (!b) return true;
+  const at = Date.parse(a.at), bt = Date.parse(b.at);
+  if (Number.isFinite(at) && Number.isFinite(bt)) return at >= bt;
+  if (Number.isFinite(at) !== Number.isFinite(bt)) return Number.isFinite(at);
+  return a.line >= b.line;
+}
+
+// A single transcript file is a parent-linked tree, not a line-ordered log: edits
+// and /rewind leave earlier branches in place. The live conversation is the parent
+// chain of whichever node was written most recently, never a stale abandoned tail.
+async function scanConversation(file, session) {
+  const entries = new Map();
+  let leaf;
+  const stream = fs.createReadStream(file, {encoding:'utf8'});
+  const records = readline.createInterface({input:stream, crlfDelay:Infinity});
+  let line = 0;
+  try {
+    for await (const raw of records) {
+      line++;
+      let row;
+      try { row = JSON.parse(raw); } catch { continue; } // A live file may end mid-write.
+      const node = decodeNode(row, session);
+      if (!node) continue;
+      node.line = line;
+      entries.set(node.id, node);
+      if (laterThan(node, leaf)) leaf = node;
+    }
+  } finally { records.close(); stream.destroy(); }
+  if (!leaf) return {found:false, messages:[], archive:{file, kind:'jsonl'}};
+  const chain = [], seen = new Set();
+  let cursor = leaf;
+  while (cursor && !seen.has(cursor.id)) {
+    chain.push(cursor);
+    seen.add(cursor.id);
+    cursor = cursor.parent ? entries.get(cursor.parent) : undefined;
+  }
+  chain.reverse();
+  const messages = chain.filter(node => node.role && node.text)
+    .map(node => ({kind: node.role === 'user' ? 'request' : 'commentary', text:node.text, at:node.at, line:node.line}));
+  return {found:true, messages, archive:{file, kind:'jsonl'}};
+}
+
+async function readConversation(session, options = {}) {
+  if (!/^[A-Za-z0-9_-]{1,160}$/.test(session)) return {status:'unavailable', messages:[]};
+  let file = pointer(path.join(locator(session, options.userHome), 'main.json'));
+  if (!file) {
+    const root = path.join(options.claudeHome || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
+    try {
+      for (const project of await fs.promises.readdir(root, {withFileTypes:true})) {
+        if (!project.isDirectory()) continue;
+        const candidate = path.join(root, project.name, session + '.jsonl');
+        if (fs.existsSync(candidate)) { file = candidate; break; }
+      }
+    } catch { /* No local Claude project store is still a recoverable miss. */ }
+  }
+  if (!file) return {status:'unavailable', messages:[]};
+  try {
+    const result = await scanConversation(file, session);
+    return result.found ? {status:'available', messages:result.messages, archives:[result.archive]} : {status:'unavailable', messages:[]};
+  } catch { return {status:'unavailable', messages:[]}; }
+}
 
 function pointer(file) {
   try {
@@ -63,28 +152,7 @@ async function readSession(session, wanted, options = {}) {
   const root = path.join(options.claudeHome || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
   const scan = async file => {
     try {
-      return await scanTree(file, wanted, row => {
-        if (row?.sessionId !== session || !row.uuid) return;
-        const m = row.message, role = row.type;
-        const node = {id:row.uuid, parent:row.parentUuid, at:row.timestamp};
-        if (!m || !['assistant','user'].includes(role) || row.isMeta || row.isCompactSummary || row.isApiErrorMessage) {
-          node.boundary = row.subtype === 'compact_boundary' || Boolean(row.isCompactSummary);
-          return node;
-        }
-        node.role = role;
-        const blocks = Array.isArray(m.content) ? m.content : [];
-        const uses = blocks.filter(b => b?.type === 'tool_use');
-        node.calls = uses.filter(b => ['Bash','PowerShell'].includes(b.name)).map(b => b.id);
-        node.foreign = uses.length !== node.calls.length;
-        node.results = blocks.filter(b => b?.type === 'tool_result').map(b => ({id:b.tool_use_id, failed:b.is_error === true}));
-        const content = typeof m.content === 'string' ? [m.content] : blocks.filter(b => b?.type === 'text').map(b => b.text);
-        for (const text of content) {
-          if (typeof text !== 'string' || /<\/?(?:system-reminder|local-command|command-message|task-notification|teammate-message)\b/i.test(text)) continue;
-          node.text = publicText(text, role === 'user');
-          if (node.text) break;
-        }
-        return node;
-      });
+      return await scanTree(file, wanted, row => decodeNode(row, session));
     } catch { return {matches:new Map(), timeline:[]}; }
   };
   const trees = [];
@@ -106,4 +174,4 @@ async function readSession(session, wanted, options = {}) {
   return mergeTrees(trees);
 }
 
-module.exports = {capture, readSession};
+module.exports = {capture, readSession, readConversation};
