@@ -14,6 +14,16 @@ const WINDOWS_GODOT =
 const DEFAULT_GODOT = process.env.GODOT_BIN ||
   (process.platform === 'win32' && fs.existsSync(WINDOWS_GODOT) ? WINDOWS_GODOT : 'godot');
 
+const BACKGROUND_FEATURE = 'gdli_background';
+const BACKGROUND_HEADER = '; GDLI temporary window settings for ';
+const BACKGROUND_SETTINGS = [
+  '[display]',
+  `window/size/no_focus.${BACKGROUND_FEATURE}=true`,
+  `window/size/always_on_top.${BACKGROUND_FEATURE}=false`,
+  `window/size/mode.${BACKGROUND_FEATURE}=0`,
+  '',
+].join('\n');
+
 async function launch(opts) {
   const root = projectRoot(opts.cwd);
   const session = opts.session || currentSession();
@@ -45,11 +55,58 @@ async function launch(opts) {
         warningMs: opts.warningMs ?? timing.DEFAULT_WARNING_MS,
       }, session);
     }
+    if (mode === 'game' && !opts.headless && !opts.foreground && fs.existsSync(path.join(root, 'project.godot'))) {
+      return withModeLock(root, 'startup-window', 'default', () => launchNew(root, mode, session, opts, true));
+    }
     return launchNew(root, mode, session, opts);
   });
 }
 
-async function launchNew(root, mode, session, opts) {
+function stageBackgroundOverride(file, dir, launchId) {
+  // Godot shows its first window before any game script can change its focus flag.
+  const contents = `${BACKGROUND_HEADER}${launchId}\n${BACKGROUND_SETTINGS}`;
+  const staging = path.join(dir, `window-${launchId}.cfg`);
+  let staged = false;
+  try {
+    const existing = readSmallFile(file);
+    const previousId = existing?.slice(BACKGROUND_HEADER.length, BACKGROUND_HEADER.length + 36);
+    if (previousId && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(previousId) &&
+        existing === `${BACKGROUND_HEADER}${previousId}\n${BACKGROUND_SETTINGS}`) {
+      // Retire a generated file left by an interrupted launch.
+      removeBackgroundOverride(file, existing);
+    }
+    // Publish the complete file in one operation. An existing file is never overwritten.
+    fs.writeFileSync(staging, contents, { flag: 'wx', mode: 0o600 });
+    staged = true;
+    fs.linkSync(staging, file);
+    return contents;
+  } catch (error) {
+    if (!['EEXIST', 'EACCES', 'EPERM', 'EROFS', 'EXDEV', 'ENOTSUP', 'ENOSYS'].includes(error.code)) throw error;
+    // An existing override or a filesystem without hard links still allows runtime placement.
+  } finally {
+    if (staged) fs.rmSync(staging, { force: true });
+  }
+}
+
+function readSmallFile(file) {
+  try {
+    const stat = fs.lstatSync(file);
+    if (stat.isFile() && stat.size <= 512) return fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if (!['ENOENT', 'EACCES', 'EPERM', 'EISDIR'].includes(error.code)) throw error;
+  }
+}
+
+function removeBackgroundOverride(file, contents) {
+  if (!contents || readSmallFile(file) !== contents) return;
+  try {
+    fs.rmSync(file, { force: true });
+  } catch (error) {
+    if (!['EACCES', 'EPERM', 'EBUSY', 'EROFS'].includes(error.code)) throw error;
+  }
+}
+
+async function launchNew(root, mode, session, opts, background = false) {
   const godot = opts.godot || DEFAULT_GODOT;
   const args = [];
   if (opts.headless) args.push('--headless');
@@ -61,12 +118,21 @@ async function launchNew(root, mode, session, opts) {
   const logPath = path.join(dir, `launch-${mode}.log`);
   const launchId = randomUUID();
   const portFile = path.join(dir, `${mode}-${launchId}.port`);
+  const overridePath = path.join(root, 'override.cfg');
   fs.writeFileSync(portFile, '', { flag: 'wx' });
+  let override;
   let retainReservation = false;
   let watcher;
   let wake;
   try {
-    const child = await startChild(godot, args, mode, logPath, launchId, session, opts.headless && opts.transient);
+    if (background) override = stageBackgroundOverride(overridePath, dir, launchId);
+    const env = { ...process.env, GDLI_SESSION: session, GDLI_LAUNCH_MODE: mode, GDLI_LAUNCH_ID: launchId,
+      GDLI_TRANSIENT: opts.headless && opts.transient ? '1' : '0',
+      GDLI_BACKGROUND_LAUNCH: background ? '1' : '0', GDLI_WINDOW_OVERRIDE: override || '' };
+    if (override) {
+      env.GODOT_EDITOR_CUSTOM_FEATURES = [env.GODOT_EDITOR_CUSTOM_FEATURES, BACKGROUND_FEATURE].filter(Boolean).join(',');
+    }
+    const child = await startChild(godot, args, logPath, env);
     const record = { project: canonicalProject(root), session, mode, launch_id: launchId, pid: child.pid, port: null };
     try {
       writeOwner(root, mode, session, record);
@@ -108,11 +174,12 @@ async function launchNew(root, mode, session, opts) {
     return { line: `${tag} pid=${child.pid} did not confirm readiness within 40s (check ${logPath})`, ok: false };
   } finally {
     watcher?.close();
+    removeBackgroundOverride(overridePath, override);
     if (!retainReservation) fs.rmSync(portFile, { force: true });
   }
 }
 
-async function startChild(godot, args, mode, logPath, launchId, session, transient) {
+async function startChild(godot, args, logPath, env) {
   // The official Windows console wrapper runs the engine in another process.
   if (process.platform === 'win32' && /^godot(?:_v[\w.+-]+)?_console\.exe$/i.test(path.basename(godot))) {
     const engine = godot.replace(/_console\.exe$/i, '.exe');
@@ -122,9 +189,7 @@ async function startChild(godot, args, mode, logPath, launchId, session, transie
   let child;
   try {
     child = spawn(godot, args, {
-      detached: true, stdio: ['ignore', fd, fd],
-      env: { ...process.env, GDLI_SESSION: session, GDLI_LAUNCH_MODE: mode, GDLI_LAUNCH_ID: launchId,
-        GDLI_TRANSIENT: transient ? '1' : '0' },
+      detached: true, stdio: ['ignore', fd, fd], env,
     });
     await once(child, 'spawn');
   } finally {

@@ -98,6 +98,13 @@ test('auto dispatch reuses the verified editor after one unsuccessful game probe
   assert.deepEqual(editor.requests, ['verbs', '__gdli_run']);
 });
 
+test('a leading --foreground controls launch while a project command keeps its own flag', async (t) => {
+  const game = await registryFixture(t, 'demo read', 'game');
+  const command = await cliCommand(t, game.port, 0);
+  assert.deepEqual(await command('--foreground', 'demo', 'read'), ['demo', 'read']);
+  assert.deepEqual(await command('demo', 'read', '--foreground'), ['demo', 'read', '--foreground']);
+});
+
 test('large JSON results are written completely when the CLI is piped', async (t) => {
   const selected = await registryFixture(t, 'read', 'auto', 'game', 'café'.repeat(50000));
   const command = await cliCommand(t, selected.port, selected.port);

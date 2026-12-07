@@ -148,6 +148,11 @@ function parseGlobals(argv) {
       afterServerFlag = false;
       continue;
     }
+    if (a === '--foreground' && (i < commandIndex || argv[commandIndex] === 'launch')) {
+      opts.foreground = true;
+      afterServerFlag = false;
+      continue;
+    }
     afterServerFlag = false;
     switch (a) {
       case '--json': opts.json = true; break;
@@ -191,6 +196,7 @@ function defaultsToHeadless(rest, opts) {
     !opts.game &&
     !opts.editor &&
     !opts.inEditor &&
+    !opts.foreground &&
     opts.port == null;
 }
 

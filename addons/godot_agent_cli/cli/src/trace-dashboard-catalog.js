@@ -8,7 +8,7 @@ const moduleTitles = {
 };
 const builtinByName = new Map(builtin.map(command => [command.name, command]));
 const cliDetails = {
-  launch: ['Start a Godot game or editor in this session.', '[--game|--editor] [--scene PATH] [--headless] [--in-editor] [--godot PATH]', '--headless'],
+  launch: ['Start a Godot game or editor in this session.', '[--game|--editor] [--scene PATH] [--headless|--foreground] [--in-editor] [--godot PATH]', '--headless'],
   status: ['Show the Godot processes in this session.', '[PROJECT]', ''],
   kill: ['Stop GDLI-owned Godot processes in this session.', '[--game|--editor|--both|--in-editor]', ''],
   check: ['Compile-check the project’s GDScript files.', '', ''],

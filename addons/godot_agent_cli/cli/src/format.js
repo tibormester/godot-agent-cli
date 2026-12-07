@@ -101,6 +101,7 @@ Set GDLI_SESSION once per shell to run named sessions in parallel (default: defa
 No Godot instance is running — but most verbs auto-launch one if needed (game by default; the
 editor for editor-only verbs). Bare eval defaults to a transient, no-window run.
   gdli launch [--game|--editor] [--scene <path>] [--godot <path>]   default: game
+      [--headless | --foreground]                                 no window or normal focus and placement
       [--timeout <dur>] [--timewarning <dur>]                       save session defaults
   gdli launch --in-editor                                    open editor if needed, then play its scene
   gdli status [path]                                         report what's running for a project

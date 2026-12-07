@@ -63,6 +63,10 @@ func _ready() -> void:
 	if self_drive:
 		# Keep polling the game bridge while the scene tree is paused.
 		process_mode = Node.PROCESS_MODE_ALWAYS
+		if OS.get_environment("GDLI_BACKGROUND_LAUNCH") == "1":
+			_remove_startup_window_override()
+			if DisplayServer.get_name() != "headless":
+				_place_background_window()
 	register_commands()
 	reload_config()
 
@@ -78,6 +82,37 @@ func _ready() -> void:
 		var private_session := RegEx.create_from_string("^auto-[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\\z")
 		_transient_editor = not _launch_id.is_empty() and private_session.search(_session) != null
 	print("GodotAgentCli: listening on %d (%s)" % [_bound_port, "editor" if is_editor() else "game"])
+
+func _remove_startup_window_override() -> void:
+	# Godot has loaded the override. Remove it before registering modules that inspect Git.
+	var launch_id := OS.get_environment("GDLI_LAUNCH_ID")
+	var contents := OS.get_environment("GDLI_WINDOW_OVERRIDE")
+	if launch_id.is_empty() or not contents.begins_with("; GDLI temporary window settings for " + launch_id + "\n"):
+		return
+	if FileAccess.get_file_as_string("res://override.cfg") == contents:
+		DirAccess.remove_absolute("res://override.cfg")
+
+func _place_background_window() -> void:
+	var window := get_tree().root
+	window.unfocusable = true
+	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_ALWAYS_ON_TOP, false)
+	window.mode = Window.MODE_WINDOWED
+	if DisplayServer.get_name() == "Wayland":
+		return # The compositor positions top-level windows.
+	var primary := DisplayServer.get_primary_screen()
+	var screen := primary
+	var size := window.get_size_with_decorations()
+	for candidate in DisplayServer.get_screen_count():
+		var usable := DisplayServer.screen_get_usable_rect(candidate)
+		if candidate != primary and usable.size.x >= size.x and usable.size.y >= size.y:
+			screen = candidate
+			break
+	var usable := DisplayServer.screen_get_usable_rect(screen)
+	var position := usable.position + (usable.size - size) / 2
+	if screen == primary:
+		# Leave a visible title-bar corner without resizing or minimizing the game.
+		position = Vector2i(usable.end.x - mini(size.x, 96), usable.position.y + 32)
+	window.position = position + (window.position - window.get_position_with_decorations())
 
 func register_commands(include_project: bool = true) -> void:
 	# The reference generator uses the same registration without starting a listener.

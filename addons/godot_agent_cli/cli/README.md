@@ -62,10 +62,15 @@ You can start and stop a scene with Godot’s usual editor controls. GDLI can al
 | Task | Command |
 | --- | --- |
 | Launch the project’s main scene | `gdli launch` |
+| Open a game normally for local play | `gdli launch --foreground` |
 | Launch a specific scene | `gdli launch --scene res://levels/arena.tscn` (use your scene’s path) |
 | Play the current scene through the editor | `gdli launch --in-editor` |
 | Stop a game started through the editor | `gdli kill --in-editor` |
 | Stop a standalone game launched by GDLI | `gdli kill --game` |
+
+For standalone launches, GDLI requests a windowed game at the configured size and tries to keep focus on your current app. It places the game on a secondary display with enough space or leaves a corner visible at the right edge of the primary display. Window managers control final placement. If Godot skips GDLI’s temporary startup settings, such as when the project supplies its own `override.cfg`, the window may take focus before the add-on loads. Games can explicitly capture the mouse or change their window settings.
+
+`gdli launch --foreground` uses Godot’s normal window behavior. Put the flag before another command, as in `gdli --foreground inspect`, to use that behavior if the command starts a new game. Editor runs use the editor’s own play settings.
 
 If a command needs a live process, GDLI can launch one automatically. With the game and editor closed, bare `eval` starts a headless game. Use `--headless` to request that mode for another command. An existing session in the selected mode takes precedence. Pass `--timeout 10s` to allow ten seconds per request to connect and receive a complete response. Use `--timewarning 5s` for a progress warning. These flags accept `ms`, `s`, and `m`, and can be set on `launch` as session defaults. Requested settle time is added to both budgets, including when no snapshot is requested. The synchronous `gdli("command")` bridge in eval scripts rejects wait flags before executing the inner command.
 

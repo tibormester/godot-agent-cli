@@ -46,4 +46,26 @@ test('Godot runtime regressions', { skip }, async (t) => {
   await t.test('development listener', () => {
     assert.match(run('res://tests/listener_policy.tscn'), /preserved its UTF-8 ID/);
   });
+  await t.test('background startup removes its override before registering project modules', () => {
+    const moduleDir = path.join(root, 'addons', 'startup_check');
+    fs.mkdirSync(moduleDir);
+    fs.writeFileSync(path.join(moduleDir, 'gdli_module.gd'), [
+      'extends RefCounted',
+      'func register_into(_server) -> void:',
+      '\tprint("Startup override loaded: ", ProjectSettings.get_setting("gdli/startup_check", false))',
+      '\tprint("Startup override exists: ", FileAccess.file_exists("res://override.cfg"))',
+    ].join('\n'));
+    const launchId = '2a919cc0-0a19-4c11-89f4-42c8197c3143';
+    const override = `; GDLI temporary window settings for ${launchId}\n[gdli]\nstartup_check=true\n`;
+    const overridePath = path.join(root, 'override.cfg');
+    fs.writeFileSync(overridePath, override);
+    const result = spawnSync(godot, ['--headless', '--path', root, '--quit', 'res://tests/listener_policy.tscn'], {
+      encoding: 'utf8', timeout: 20000, windowsHide: true,
+      env: { ...process.env, GDLI_LAUNCH_ID: launchId, GDLI_BACKGROUND_LAUNCH: '1', GDLI_WINDOW_OVERRIDE: override },
+    });
+    assert.equal(result.status, 0, result.error || result.stdout + result.stderr);
+    assert.match(result.stdout, /Startup override loaded: true/);
+    assert.match(result.stdout, /Startup override exists: false/);
+    assert.equal(fs.existsSync(overridePath), false);
+  });
 });

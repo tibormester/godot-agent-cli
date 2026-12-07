@@ -16,6 +16,25 @@ const { godot, skip } = require('./godot');
 const exec = promisify(execFile);
 const cli = require.resolve('../addons/godot_agent_cli/cli/bin/gdli');
 
+test('failed windowed launches clean up generated overrides and preserve project overrides', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gdli-window-override-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = 'config_version=5\n';
+  const projectPath = path.join(root, 'project.godot');
+  const overridePath = path.join(root, 'override.cfg');
+  const opts = { cwd: root, godot: path.join(root, 'missing-godot') };
+  fs.writeFileSync(projectPath, project);
+
+  await assert.rejects(launch(opts), { code: 'ENOENT' });
+  assert.equal(fs.existsSync(overridePath), false);
+  assert.equal(fs.readFileSync(projectPath, 'utf8'), project);
+
+  const override = '[display]\nwindow/size/viewport_width=640\n';
+  fs.writeFileSync(overridePath, override);
+  await assert.rejects(launch(opts), { code: 'ENOENT' });
+  assert.equal(fs.readFileSync(overridePath, 'utf8'), override);
+});
+
 test('Godot launch ownership', { skip }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gdli-readiness-'));
   const dir = path.join(root, '.gdli');
