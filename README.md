@@ -54,6 +54,7 @@ The bundled, opt-in [GDLI Evolution add-on](addons/gdli_evolution/README.md) use
 - [Agent skills](addons/godot_agent_cli/skills/) — give a coding agent a workflow for debugging, playtesting, or extending GDLI.
 - [Plugin authoring guide](addons/godot_agent_cli/cli/docs/PLUGINS.md) — add commands specific to your game.
 - [Review GDLI usage](addons/godot_agent_cli/cli/README.md#review-gdli-usage) — record calls locally, inspect bursts and review experiments with their original evidence.
+- [Debugging benchmark](scripts/benchmark/README.md) — compare agents on reproducible Godot bugs with automatic grading.
 
 ## Build the distribution
 

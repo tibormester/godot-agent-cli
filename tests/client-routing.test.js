@@ -7,7 +7,7 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { promisify } = require('node:util');
 const test = require('node:test');
-const { send } = require('../addons/godot_agent_cli/cli/src/client');
+const { send, getConnectRetryCount } = require('../addons/godot_agent_cli/cli/src/client');
 
 const run = promisify(execFile);
 const cli = path.resolve(__dirname, '../addons/godot_agent_cli/cli/bin/gdli.js');
@@ -176,11 +176,65 @@ test('send decodes a UTF-8 character split across socket reads', async (t) => {
   assert.deepEqual(await send(port, 'read'), { ok: true, data });
 });
 
+test('a timed-out loopback connection is replaced before sending the command', async (t) => {
+  let requests = 0;
+  const port = await listen(t, (sock) => sock.once('data', () => {
+    requests++;
+    sock.end('{"ok":true}\n');
+  }));
+  const connect = net.Socket.prototype.connect;
+  let attempts = 0;
+  const retries = getConnectRetryCount();
+  t.mock.method(net.Socket.prototype, 'connect', function (...args) {
+    if (++attempts === 1) {
+      queueMicrotask(() => this.emit('error', Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' })));
+      return this;
+    }
+    return connect.apply(this, args);
+  });
+  assert.deepEqual(await send(port, 'click', {}, undefined, { timeoutMs: 1000 }), { ok: true });
+  assert.equal(attempts, 2);
+  assert.equal(requests, 1);
+  assert.equal(getConnectRetryCount() - retries, 1);
+});
+
+test('a stalled loopback handshake is retried within the original deadline', async (t) => {
+  let requests = 0;
+  const port = await listen(t, (sock) => sock.once('data', () => {
+    requests++;
+    sock.end('{"ok":true}\n');
+  }));
+  const connect = net.Socket.prototype.connect;
+  let attempts = 0;
+  t.mock.method(net.Socket.prototype, 'connect', function (...args) {
+    if (++attempts === 1) return this;
+    return connect.apply(this, args);
+  });
+  assert.deepEqual(await send(port, 'click', {}, undefined, { timeoutMs: 1000 }), { ok: true });
+  assert.equal(attempts, 2);
+  assert.equal(requests, 1);
+});
+
+test('a second stalled handshake fails at the request deadline', async (t) => {
+  let attempts = 0;
+  t.mock.method(net.Socket.prototype, 'connect', function () {
+    attempts++;
+    return this;
+  });
+  await assert.rejects(
+    send(65535, 'read', {}, undefined, { timeoutMs: 650 }),
+    /timed out after 650ms waiting for a connection/,
+  );
+  assert.equal(attempts, 2);
+});
+
 test('partial response traffic cannot extend the response deadline', async (t) => {
+  let requests = 0;
   const port = await listen(t, (sock) => {
     // Windows may reset the peer when the client closes with fragments in flight.
     sock.on('error', (err) => assert.equal(err.code, 'ECONNRESET'));
     sock.once('data', () => {
+      requests++;
       sock.write('{"ok":');
       const fragments = setInterval(() => sock.write(' '), 20);
       const end = setTimeout(() => {
@@ -193,5 +247,6 @@ test('partial response traffic cannot extend the response deadline', async (t) =
       });
     });
   });
-  await assert.rejects(send(port, 'read', {}, undefined, { timeoutMs: 150 }), /timed out after 150ms/);
+  await assert.rejects(send(port, 'read', {}, undefined, { timeoutMs: 150 }), /timed out after 150ms waiting for a response/);
+  assert.equal(requests, 1);
 });

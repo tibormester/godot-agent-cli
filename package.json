@@ -4,6 +4,7 @@
   "description": "Repository workspace for the Godot Agent CLI addon. The publishable npm package lives in addons/godot_agent_cli.",
   "scripts": {
     "test": "node --test",
+    "benchmark": "node scripts/benchmark.mjs",
     "check": "node addons/godot_agent_cli/cli/bin/gdli.js check",
     "package": "node addons/godot_agent_cli/scripts/package.mjs",
     "npm:dry-run": "npm publish --dry-run --workspace=false ./addons/godot_agent_cli",

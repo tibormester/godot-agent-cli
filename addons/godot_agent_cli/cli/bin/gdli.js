@@ -4,7 +4,7 @@ const path = require('path');
 const { randomUUID } = require('crypto');
 const { currentSession, sessionDir } = require('../src/sessions');
 const { killTracked } = require('../src/processes');
-const { send, projectRoot, resolvePorts } = require('../src/client');
+const { send, projectRoot, resolvePorts, getConnectRetryCount } = require('../src/client');
 const { fetchRegistry, matchVerb, findInstance, targetMode, clientErr } = require('../src/router');
 const launch = require('../src/launch');
 const install = require('../src/install');
@@ -64,6 +64,12 @@ function noteVerb(name, rest) {
     else if (rest.includes('--file')) trace.event.evalMode = 'file';
     else trace.event.evalMode = rest[0]?.startsWith('@') ? 'handle' : 'inline';
   }
+}
+
+function finishTrace(exitCode) {
+  const retries = getConnectRetryCount();
+  if (trace && retries) trace.event.connectRetries = retries;
+  traceStore.finish(trace, exitCode);
 }
 
 function gdliLogPath() {
@@ -497,13 +503,13 @@ async function main() {
 main()
   .then((code) => {
     process.exitCode = code || 0;
-    traceStore.finish(trace, process.exitCode);
+    finishTrace(process.exitCode);
   })
   .catch((e) => {
     const json = process.argv.includes('--json');
     const code = e.code || 'client_error';
     recordFailure(e.traceCode || code);
-    traceStore.finish(trace, 1);
+    finishTrace(1);
     fmt.printErr(code, e.message, json);
     process.exitCode = 1;
   })

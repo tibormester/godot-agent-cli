@@ -11,7 +11,7 @@ const EVENT = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$/;
 const SOURCES = new Set(['development', 'test', 'experiment', 'review']);
 const INDEX = 'summary-v1.json';
 const fields = ['id', 'at', 'durationMs', 'harness', 'gdliSession', 'playtestBoundary', 'threadId',
-  'toolCallId', 'metadataRef', 'source', 'reviewActivity', 'verb', 'verbOrigin', 'cliVersion', 'projectRevision', 'target', 'outcome', 'stage', 'code', 'evalMode', 'intent'];
+  'toolCallId', 'metadataRef', 'source', 'reviewActivity', 'verb', 'verbOrigin', 'cliVersion', 'projectRevision', 'target', 'outcome', 'stage', 'code', 'connectRetries', 'evalMode', 'intent'];
 const metric = (metrics, key) => { if (metrics) metrics[key] = (metrics[key] || 0) + 1; };
 
 function note(root, operation, error, file) {
