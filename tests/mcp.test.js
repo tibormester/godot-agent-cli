@@ -122,8 +122,8 @@ test('MCP discovers tools, reuses GDLI routing and returns native image content'
 test('MCP wait arguments preserve GDScript and structured comparison values', () => {
   const until = 'root.has_node("UI/Loading Overlay")';
   assert.deepEqual(getCall('gdli_wait', { until, within: 2 }).argv,
-    ['--timeout', '7s', 'wait', '--until', until, '--within', '2']);
-  assert.deepEqual(getCall('gdli_wait', { node: 'UI/Loading Overlay', property: 'visible', equals: false }).argv,
-    ['--timeout', '10s', 'wait', 'UI/Loading Overlay', '--property', 'visible', '--equals', 'false']);
+    ['wait', '--game', '--until', until, '--within', '2']);
+  assert.deepEqual(getCall('gdli_wait', { node: 'UI/Loading Overlay', property: 'visible', equals: false, within: 0, diff: true }).argv,
+    ['wait', '--game', 'UI/Loading Overlay', '--property', 'visible', '--equals', 'false', '--within', '0', '--diff', '--data']);
   assert.throws(() => getCall('gdli_wait', { property: 'visible' }), /property with equals/);
 });

@@ -51,6 +51,7 @@ The bundled, opt-in [GDLI Evolution add-on](addons/gdli_evolution/README.md) use
 
 - [CLI manual](addons/godot_agent_cli/cli/README.md) — launch a scene, compare snapshots, and run GDScript. Use `gdli verbs` to see the commands available in your project.
 - [Arena walkthrough](addons/gdli_plugin_example/docs/ARENA.md) — play through a loot drop and inventory change in the example project.
+- [Claude Code and Codex setup](addons/godot_agent_cli/cli/docs/MCP.md) — discover GDLI as native tools and receive game screenshots in your chat.
 - [Agent skills](addons/godot_agent_cli/skills/) — give a coding agent a workflow for debugging, playtesting, or extending GDLI.
 - [Plugin authoring guide](addons/godot_agent_cli/cli/docs/PLUGINS.md) — add commands specific to your game.
 - [Review GDLI usage](addons/godot_agent_cli/cli/README.md#review-gdli-usage) — record calls locally, inspect bursts and review experiments with their original evidence.

@@ -59,22 +59,24 @@ const tools = [
     state: choice('Press and release, hold, or release a held action.', ['tap', 'hold', 'release']),
     diff, ticks,
   }, args => ['act', '--game', literal(args.action), inputState(args), ...inputResult(args)], {}, ['action']),
-  tool('gdli_wait', 'Wait for a node, one of its signals, a property value, or a GDScript condition. Wait timeout returns met=false. A condition can access root, the current scene root.', {
-    target, node: string('Scene-relative node path or @ref. Use . for the current scene root.'),
+  tool('gdli_wait', 'Wait in the running game for a node, the next emission of a signal, a property value, or a GDScript condition. Returns met and time waited. A timeout returns met=false.', {
+    node: string('Scene-relative node path or @ref. Defaults to the current scene root for signal, property, and expression waits.'),
     signal: string('Signal on the selected node. Waits for the next emission.'),
     property: string('Property on the selected node. Supply equals too.'),
     equals: { description: 'JSON value expected for property. Supply a tagged GDLI value for a vector or another Godot-specific type.' },
-    until: string('A short GDScript expression that returns a boolean. It is evaluated repeatedly.'),
-    within: { type: 'number', minimum: 0.1, maximum: 60, description: 'Deadline in seconds, defaults to 5.' },
+    until: string('A short GDScript boolean expression evaluated repeatedly. Use root for the scene root and target for the selected node.'),
+    within: { type: 'number', minimum: 0, maximum: 60, description: 'Deadline in seconds, defaults to 5. Use 0 to check once.' },
+    diff: boolean('Include scene changes alongside the wait result.'),
   }, args => {
     if ([args.signal, args.property, args.until].filter(value => value !== undefined).length > 1 ||
         (args.property !== undefined) !== (args.equals !== undefined)) {
       throw new Error('Choose one of signal, property with equals, or until. Supply node alone to wait for its existence.');
     }
-    return ['--timeout', String((args.within ?? 5) + 5) + 's', 'wait', select(args.target), args.node && literal(args.node),
+    return ['wait', '--game', args.node && literal(args.node),
       ...option('--signal', args.signal), ...option('--property', args.property),
       ...option('--equals', args.equals === undefined ? undefined : JSON.stringify(args.equals)),
-      ...option('--until', args.until), ...option('--within', args.within)];
+      ...option('--until', args.until), ...option('--within', args.within),
+      ...(args.diff ? ['--diff', '--data'] : [])];
   }),
   tool('gdli_screenshot', 'Return an image of the running game or editor viewport. Use a windowed Godot instance. The response includes the image and pixel dimensions.', {
     target,
