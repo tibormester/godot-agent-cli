@@ -312,6 +312,7 @@ async function handleCheck(opts) {
   const instance = await findInstance(opts);
 
   let failures = [];
+  let diagnostics = [];
   let errLines = [];
   let warning = null;
   if (instance) {
@@ -324,31 +325,44 @@ async function handleCheck(opts) {
       emitErr('check_error', 'checker returned an invalid list of failing scripts', opts);
       return 1;
     }
+    diagnostics = res.data.diagnostics ?? [];
+    if (!launch.isDiagnosticList(diagnostics)) {
+      emitErr('check_error', 'checker returned invalid script diagnostics', opts);
+      return 1;
+    }
     warning = res.warning || null;
   } else {
     note('check', 'headless');
     const r = await launch.check(opts);
     if (r.error) { emitErr('check_error', r.error.message || r.error, opts); return 1; }
     failures = r.failures;
+    diagnostics = r.diagnostics;
     errLines = r.errLines || [];
     warning = r.warning || null;
   }
 
   if (failures.length === 0) {
-    const data = { ok: true, failures: [] };
+    const data = { ok: true, failures: [], diagnostics };
     if (warning) data.warning = warning;
     fmt.printLine('ok', opts.json, data);
     return 0;
   }
   recordFailure('check');
   if (opts.json) {
-    const out = { ok: false, failures, errors: errLines };
+    const out = { ok: false, failures, errors: errLines, diagnostics };
     if (warning) out.warning = warning;
     process.stdout.write(JSON.stringify(out) + '\n');
   } else {
     const lines = [`${failures.length} script(s) failed to compile:`];
     for (const f of failures) lines.push('  ' + f);
-    if (errLines.length) { lines.push(''); for (const l of errLines) lines.push(l); }
+    if (diagnostics.length) {
+      lines.push('');
+      for (const { file, line, message } of diagnostics) {
+        lines.push(`${file}${line > 0 ? ':' + line : ''}: ${message}`);
+      }
+    } else if (errLines.length) {
+      lines.push('', ...errLines);
+    }
     process.stdout.write(lines.join('\n') + '\n');
   }
   return 1;

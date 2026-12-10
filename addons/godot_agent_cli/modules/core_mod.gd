@@ -48,7 +48,7 @@ func register_into(server) -> void:
 		"args": [],
 	})
 	s.registry.register("core", "check", _check, {
-		"help": "compile-check every .gd under res://; returns the files that fail to parse (or none).",
+		"help": "Compile scripts from disk and report failing files plus file, line, and message diagnostics. Works with a running game or editor and in headless mode.",
 		"target": "auto", "args": [],
 	})
 
@@ -91,4 +91,4 @@ func _ignore_clear(_p: Dictionary) -> Variant:
 	return s.ignore_clear()
 
 func _check(_p: Dictionary) -> Variant:
-	return {"failures": Check.failing_scripts("res://")}
+	return Check.run()

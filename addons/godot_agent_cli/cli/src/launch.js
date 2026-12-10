@@ -244,6 +244,13 @@ function isFailureList(value) {
   return Array.isArray(value) && value.every((file) => typeof file === 'string' && file.length > 0);
 }
 
+function isDiagnosticList(value) {
+  return Array.isArray(value) && value.every((entry) =>
+    entry && typeof entry.file === 'string' && entry.file.length > 0 &&
+    (entry.line === null || Number.isInteger(entry.line)) && typeof entry.message === 'string'
+  );
+}
+
 // Last n non-empty-trailing lines of a text file, or null if it doesn't exist.
 function tailLines(filePath, n) {
   let text;
@@ -324,13 +331,16 @@ function parseCheckResult(r) {
   const results = r.stdout.split(/\r?\n/).filter((line) => line.startsWith(prefix));
   if (results.length === 0) return checkerError('checker produced no result');
   if (results.length > 1) return checkerError('checker produced multiple results');
-  let failures;
+  let payload;
   try {
-    failures = JSON.parse(results[0].slice(prefix.length));
-  } catch (e) {
+    payload = JSON.parse(results[0].slice(prefix.length));
+  } catch {
     return checkerError('checker produced invalid result JSON');
   }
+  const failures = Array.isArray(payload) ? payload : payload?.failures;
+  const diagnostics = Array.isArray(payload) ? [] : payload?.diagnostics;
   if (!isFailureList(failures)) return checkerError('checker returned an invalid list of failing scripts');
+  if (!isDiagnosticList(diagnostics)) return checkerError('checker returned invalid script diagnostics');
   if (r.code !== (failures.length ? 1 : 0)) {
     return checkerError(`checker exited with status ${r.code} but reported ${failures.length} failing scripts`);
   }
@@ -339,7 +349,7 @@ function parseCheckResult(r) {
     .split(/\r?\n/)
     .map((l) => l.replace(/\s+$/, ''))
     .filter((l) => l.trim() && /SCRIPT ERROR|Parse Error|at: GDScript::reload/i.test(l));
-  return { failures, errLines, warning: r.warning };
+  return { failures, diagnostics, errLines, warning: r.warning };
 }
 
 function runGodotCheck(godot, root, opts) {
@@ -400,4 +410,4 @@ function runGodotCheck(godot, root, opts) {
   });
 }
 
-module.exports = { launch, status, kill, check, logs, parseCheckResult, isFailureList, projectRoot, DEFAULT_GODOT };
+module.exports = { launch, status, kill, check, logs, parseCheckResult, isFailureList, isDiagnosticList, projectRoot, DEFAULT_GODOT };
