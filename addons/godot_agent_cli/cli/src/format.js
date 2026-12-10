@@ -4,7 +4,7 @@ const CLI_DETAILS = {
   launch: ['Start a Godot game or editor in this session.', '[--game|--editor] [--scene PATH] [--headless|--foreground] [--in-editor] [--godot PATH]', '--headless'],
   status: ['Show the Godot processes in this session.', '[PROJECT]', ''],
   kill: ['Stop GDLI-owned Godot processes in this session.', '[--game|--editor|--both|--in-editor]', ''],
-  check: ['Compile-check GDScript from disk. Uses the connected Godot instance or a headless check.', '', ''],
+  check: ['Compile-check GDScript from disk with a connected Godot instance or headlessly. Returns failing paths and available file, line, and message diagnostics.', '[--game|--editor] [--json]', '--json'],
   logs: ['Read recent Godot process output in the current session.', '[--tail N] [--game|--editor]'],
   install: ['Copy the bundled add-on to a Godot project.', '[PROJECT]'],
   help: ['Show available commands or the help for a specific command.', '[COMMAND] [--offline]', ''],
