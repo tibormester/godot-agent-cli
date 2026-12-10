@@ -106,7 +106,9 @@ Session names are 1–48 characters. Start with a lowercase letter or digit. The
 
 ## Check scripts and run GDScript
 
-`gdli check` compiles the project’s GDScript files from disk. It prints `ok` on success or lists failing files and exits with code 1. It can use a running instance or start Godot headlessly. Failed CLI commands appear in `.gdli/failures.log` for the default session and `.gdli/sessions/<name>/failures.log` for named sessions.
+`gdli check` compiles the project’s GDScript files from disk using a running instance or headless Godot. It prints `ok` on success. A compile failure exits with code 1 and reports failing paths and Godot’s diagnostics. Use `gdli check --json` for the `diagnostics` array, with `file`, `line`, and `message` fields. Godot may omit a line for errors without a source location. Failed CLI commands appear in `.gdli/failures.log` for the default session and `.gdli/sessions/<name>/failures.log` for named sessions.
+
+Use `gdli class info CharacterBody2D` or `gdli class info MyPlayer` to look up a built-in class or a project `class_name`. The result includes inheritance, properties, methods, signals, and constants. Add `--filter velocity` to focus on matching member names.
 
 `gdli logs [--tail <n>]` prints the spawned Godot process’s own stdout/stderr — engine warnings, script `print()`/`push_error()` output, and crash text — not GDLI’s own command log. It auto-routes like other commands: the running game if one is up, else the running editor, else whichever of the two logged most recently (useful right after a crashed launch). `--tail` defaults to 50 lines; pass `--game`/`--editor` to pick a mode explicitly. These logs live at `.gdli/launch-game.log` / `.gdli/launch-editor.log` (or under `.gdli/sessions/<name>/` for a named session) and are overwritten each time that mode is launched.
 
