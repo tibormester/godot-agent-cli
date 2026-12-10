@@ -1,4 +1,4 @@
-const META_VERBS = new Set(['launch', 'status', 'kill', 'check', 'logs', 'install', 'help', 'verbs']);
+const META_VERBS = new Set(['launch', 'status', 'kill', 'check', 'logs', 'install', 'help', 'verbs', 'benchmark']);
 
 const CLI_DETAILS = {
   launch: ['Start a Godot game or editor in this session.', '[--game|--editor] [--scene PATH] [--headless|--foreground] [--in-editor] [--godot PATH]', '--headless'],
@@ -7,6 +7,7 @@ const CLI_DETAILS = {
   check: ['Compile-check GDScript from disk with a connected Godot instance or headlessly. Returns failing paths and available file, line, and message diagnostics.', '[--game|--editor] [--json]', '--json'],
   logs: ['Read recent Godot process output in the current session.', '[--tail N] [--game|--editor]'],
   install: ['Copy the bundled add-on to a Godot project.', '[PROJECT]'],
+  benchmark: ['Save cases and submit on-demand project benchmarks.', '[COMMAND] [--project DIR] [--json]'],
   help: ['Show available commands or the help for a specific command.', '[COMMAND] [--offline]', ''],
   verbs: ['List built-in verbs offline and enabled project verbs when Godot is connected. Use --headless for one-shot project discovery.', '[--offline|--headless]', ''],
 };
@@ -130,9 +131,10 @@ Other:
   gdli logs [--tail <n>] [--game|--editor]                   recent Godot stdout/stderr (default: 50 lines)
   gdli traces dashboard                                      browse playtests and evidence in a browser
   gdli traces help                                           record local calls and review evidence
+  gdli benchmark help                                        compare project revisions, GDLI builds, or prompts
 
 Client-meta verbs (work offline):
-  launch, status, kill, check, logs, install, help, verbs, traces
+  launch, status, kill, check, logs, install, help, verbs, traces, benchmark
 
 Use 'gdli verbs' to list commands or 'gdli help <verb>' for details and examples. Both use built-in
 help when Godot is offline and discover project verbs while Godot is running. Add --offline to

@@ -72,8 +72,8 @@ test('one npm tarball and Godot ZIP ship the same optional plugin and vendored r
   const archive = path.join(core, 'dist', name);
   const unpacked = path.join(dir, 'npm');
   fs.mkdirSync(unpacked);
-  const toTar = p => p.split(path.sep).join('/');
-  execFileSync('tar', ['--force-local', '-xzf', toTar(archive + '.tgz'), '-C', toTar(unpacked)], {windowsHide:true});
+  execFileSync('tar', ['-xzf', path.basename(archive) + '.tgz', '-C', unpacked.split(path.sep).join('/')],
+    {cwd:path.dirname(archive), windowsHide:true});
   const pkg = path.join(unpacked, 'package');
   const bins = JSON.parse(fs.readFileSync(path.join(pkg, 'package.json'))).bin;
   const game = path.join(dir, 'game');
@@ -96,6 +96,16 @@ test('one npm tarball and Godot ZIP ship the same optional plugin and vendored r
     assert.deepEqual(fs.readFileSync(path.join(game, file)), fs.readFileSync(path.join(source, 'godot_agent_cli/cli/src', relative)));
     assert.ok(zip.includes(Buffer.from(file)), file);
   }
+  for (const relative of ['process.mjs', 'metrics.mjs', 'agent-job.ps1']) {
+    const file = 'addons/godot_agent_cli/cli/benchmark/' + relative;
+    assert.deepEqual(fs.readFileSync(path.join(game, file)), fs.readFileSync(path.join(source, 'godot_agent_cli/cli/benchmark', relative)));
+    assert.ok(zip.includes(Buffer.from(file)), file);
+  }
+  const cases = execFileSync(process.execPath, [path.join(game, 'addons/godot_agent_cli', bins.gdli), 'benchmark', 'cases', '--json'],
+    { cwd:game, encoding:'utf8', windowsHide:true });
+  const caseStatus = JSON.parse(cases);
+  assert.equal(caseStatus.ok, true);
+  assert.deepEqual(caseStatus.data.cases, []);
   assert.ok(!zip.includes(Buffer.from('addons/godot_agent_cli/dist/gdli_evolution/')));
   const installedCli = path.join(game, 'addons/gdli_evolution/cli.js');
   fs.writeFileSync(installedCli, "exports.main = async args => ({from:'project', args});\n");

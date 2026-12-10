@@ -6,6 +6,7 @@ const {createQueries} = require('./trace-dashboard-query');
 const ui = require('./trace-dashboard-ui');
 const {reviewPage} = require('./trace-dashboard-reviews');
 const evolution = require('./trace-dashboard-evolution');
+const benchmarks = require('./trace-dashboard-benchmarks');
 const reviewContext = require('./trace-dashboard-context');
 const {createProgress} = require('./trace-dashboard-progress');
 const {createDashboardDocs} = require('./trace-dashboard-docs');
@@ -24,6 +25,7 @@ const assets = new Map([
   ['/assets/dashboard-console.js', ['dashboard-console.js', 'text/javascript']],
   ['/assets/dashboard-evolution.js', ['dashboard-evolution.js', 'text/javascript']],
   ['/assets/dashboard-evaluator-settings.js', ['dashboard-evaluator-settings.js', 'text/javascript']],
+  ['/assets/dashboard-benchmarks.js', ['dashboard-benchmarks.js', 'text/javascript']],
   ['/assets/gdli.svg', ['gdli.svg', 'image/svg+xml']],
 ]);
 const traceFilters = ['source', 'includeReview', 'harness', 'outcome', 'from', 'to', 'refresh'];
@@ -42,7 +44,16 @@ const routes = {
   '/evolution': [],
   '/evolution/diff': ['id', 'attempt'],
   '/evolution/context': ['id','attempt'],
+  '/benchmarks': [],
+  '/benchmarks/cases': ['id', 'create', 'saved'],
+  '/benchmarks/new': ['case', 'mode', 'baseline', 'candidate'],
+  '/benchmarks/run': ['id'],
+  '/benchmarks/artifact': ['id', 'name'],
 };
+const benchmarkPages = new Map([
+  ['/benchmarks', benchmarks.runsPage], ['/benchmarks/cases', benchmarks.casesPage],
+  ['/benchmarks/new', benchmarks.newRunPage], ['/benchmarks/run', benchmarks.runPage],
+]);
 
 function httpError(statusCode, message) {
   return Object.assign(new Error(message), {statusCode});
@@ -171,6 +182,23 @@ async function startDashboard(root, {port} = {}) {
       const url = new URL(req.url, origin);
       if (url.origin !== origin || req.url.length > 4096) throw httpError(400, 'Invalid dashboard URL');
       const route = url.pathname;
+      if (route === '/benchmarks/action') {
+        const json = (code, data) => send(code, 'application/json', JSON.stringify(data));
+        if (req.method !== 'POST') {
+          res.setHeader('Allow', 'POST');
+          return json(405, {error:'Use the controls on the Benchmarks page.'});
+        }
+        if (req.headers['x-gdli-console'] !== consoleToken || req.headers.origin !== origin || url.search ||
+          ![undefined, 'same-origin'].includes(req.headers['sec-fetch-site'])) {
+          return json(403, {error:'Use the Benchmark controls from this dashboard.'});
+        }
+        try {
+          const result = await benchmarks.action(root, await jsonInput(req));
+          return json(result.status, result.data);
+        } catch (error) {
+          return json(error.statusCode || 500, {error:error.statusCode ? error.message : 'Unable to update this benchmark.'});
+        }
+      }
       if (['/evolution/action','/evolution/limits','/evolution/evaluators'].includes(route)) {
         const json = (code, data) => send(code, 'application/json', JSON.stringify(data));
         if (req.method !== 'POST') {
@@ -218,6 +246,19 @@ async function startDashboard(root, {port} = {}) {
       if (asset) return send(200, asset.type, asset.data);
       if (!Object.hasOwn(routes, route)) throw httpError(404, 'This dashboard page does not exist.');
       const q = queryFor(url);
+      if (route === '/benchmarks/artifact') {
+        if (req.headers['x-gdli-console'] !== consoleToken || ![undefined, 'same-origin'].includes(req.headers['sec-fetch-site'])) {
+          return send(403, 'text/plain', 'Open the evidence from this dashboard.');
+        }
+        if (!q.id || !q.name) return send(400, 'text/plain', 'Choose a benchmark artifact.');
+        try { return send(200, 'text/plain', await benchmarks.artifact(root, q.id, q.name)); }
+        catch (error) { return send(error.statusCode || 404, 'text/plain', 'Benchmark artifact is unavailable.'); }
+      }
+      if (benchmarkPages.has(route)) {
+        active = 'Benchmarks';
+        const {title, body} = benchmarkPages.get(route)(root, q);
+        return send(200, 'text/html', ui.layout({project, title, active, body, consolePanel}));
+      }
       if (route==='/evolution/context') {
         if (![undefined,'same-origin','none'].includes(req.headers['sec-fetch-site'])) throw httpError(403,'Copy review context from this dashboard.');
         return send(200,'text/plain',reviewContext.context(root,q,origin,evolution.readEvolution(root)));

@@ -2,6 +2,38 @@
 
 Run these commands from the folder containing `project.godot`. If you installed the addon through Godot, you can use `node addons/godot_agent_cli/cli/bin/gdli.js` in place of `gdli`. For installation and plugin activation, see the [addon quickstart](../README.md).
 
+## Benchmark project changes
+
+Open **Benchmarks → Cases** in `gdli traces dashboard` to save a check for your project. Pick a starting Git revision and enter the grading command and its expected outcome. For a historical bug, add the known fixed revision and an initial prompt describing the symptom. A prompt variant can be text or a file at a Git ref. Run **Verify a case** first to check that the grader reproduces the bug and recognizes the fix without calling a model.
+
+Use **Compare commits** to run the grader against two project revisions. Use **Compare agent runs** to start both sides from the same project revision and vary the GDLI build or a saved prompt. A Node grader runs a project-owned script at the selected revision with its working directory set to the tested fixture. A GDLI grader can check an exit code and compare values in the command's JSON response. Choose a trusted script and revision when configuring a grader. Agent runs use a signed-in Codex CLI.
+
+The dashboard previews resolved revisions before submission. Git refs are resolved in the project's repository. Enter `installed` as the GDLI ref to use the current installation. For GDLI commit checks, leaving the tool ref blank uses the build at each project revision when available. Each project can run one benchmark at a time. The dashboard records each attempt, including logs, any submitted repair, and time spent in setup, agent execution, grading, and cleanup. Run and case records stay under `.gdli/benchmarks/`. Review traces and patches before sharing them because they can include project source and prompts.
+
+The comparison shows passes over scored attempts and median times for each side. Timeouts, execution errors, invalid repairs, and cancellations are listed outside the scored totals. Open **View attempts** to inspect the individual outcomes and artifacts.
+
+```sh
+gdli benchmark cases --json
+gdli benchmark save inventory-case.json
+gdli benchmark verify inventory --wait
+gdli benchmark compare inventory --baseline main --candidate fix-inventory --wait
+gdli benchmark run inventory --baseline-prompt short --candidate-prompt steps --wait
+gdli benchmark status
+```
+
+Use `gdli benchmark help` for the full command list. Omit `--wait` to get a run ID immediately. Use `gdli benchmark status RUN` to view it or `gdli benchmark cancel RUN` to request cancellation.
+
+For a model-free probe, save this as a case and compare two project refs. It checks whether GDLI can compile the project's scripts from disk.
+
+```json
+{
+  "id": "compile-check",
+  "title": "Compile project scripts",
+  "projectRef": "HEAD",
+  "grader": {"kind": "gdli", "args": ["check"], "exitCode": 0}
+}
+```
+
 ## Inspect a scene
 
 Open a scene in the Godot editor, then run:

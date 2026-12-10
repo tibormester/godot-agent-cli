@@ -18,12 +18,10 @@ try {
   // when installed. AssetLib expects that layout directly in its ZIP.
   const payload = path.join(staging, 'npm-payload');
   fs.mkdirSync(payload);
-  // --force-local: a Windows drive-letter path ("C:\...") otherwise reads as a
-  // remote host spec to GNU tar, which then tries to open an rsh connection.
-  // Forward slashes: this tar build also misparses '\' runs that look like
-  // escapes (e.g. "...\npm-payload") inside a native Windows path argument.
+  // A relative archive name works with Windows tar and GNU tar, which would
+  // otherwise read a drive letter in the archive name as a remote host.
   const toTar = p => p.split(path.sep).join('/');
-  execFileSync('tar', ['--force-local', '-xzf', toTar(path.join(dist, pkg.filename)), '-C', toTar(payload)], {windowsHide:true});
+  execFileSync('tar', ['-xzf', pkg.filename, '-C', toTar(payload)], {cwd:dist, windowsHide:true});
   for (const { path: relative } of pkg.files) {
     const target = relative.startsWith('dist/gdli_evolution/')
       ? path.join(staging, 'addons', relative.slice('dist/'.length))

@@ -2,7 +2,7 @@
 
 The benchmark measures whether an agent can fix a reported Godot bug and how long it takes. Each attempt starts from a fresh project copy. A separate headless Godot process applies and checks the submitted repair. The report records elapsed time, outcomes, token usage when available, and the patch for a style review.
 
-The harness is an optional tool in the source checkout. Its runner, graders, dashboard generator, and Windows process helper live together in `scripts/benchmark/`. Godot skips this directory during project imports. Normal plugin installation, the published npm package, and Asset Library downloads only use the add-on payload. If your project vendors the entire Git checkout and you only need GDLI, use `gdli install .` or AssetLib to install the add-ons directly.
+The public suites are an optional tool in the source checkout. Their runner, graders, and report generator live together in `scripts/benchmark/`, which Godot skips during project imports. The published add-ons include the shared benchmark process and metrics helpers. Use `gdli install .` or AssetLib to install the add-ons in a game project.
 
 ## Run the benchmark
 
@@ -82,4 +82,4 @@ On Windows the runner puts each Codex attempt in a job that closes any Godot pro
 - Add a task and its expected regression assertions in `cases.mjs`. Keep the injected regression separate from the agent-facing prompt.
 - Put behavior assertions in the suite's `grade.gd` or Elemental Delivery's `visual_grade.gd`. Use `visual_support.gd` for repeatable live setup and evidence capture. Check that the original passes, the mutation fails the intended assertions, and the repair is graded from a tool-free copy.
 - Run `npm run benchmark -- --verify --suite all --modes shell,elemental` before spending model calls. Then run one case at `low` to check the normal agent path and inspect its dashboard links.
-- Update `metrics.mjs` when Codex trace events change and `report.mjs` when tables or dashboard fields change. Keep the run directory together when moving it so evidence and trace links still resolve.
+- Update the shared metrics module when Codex trace events change and `report.mjs` when tables or dashboard fields change. Keep the run directory together when moving it so evidence and trace links still resolve. [Shared metrics module](../../addons/godot_agent_cli/cli/benchmark/metrics.mjs)

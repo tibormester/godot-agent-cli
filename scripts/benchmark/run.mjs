@@ -9,7 +9,7 @@ import processes from '../../addons/godot_agent_cli/cli/src/processes.js';
 import { assertToolFree, cli, inject, installGdli, prepareArena, suites } from './cases.mjs';
 import { prepareVisual } from './elemental/visual.mjs';
 import { collectEvidence } from './evidence.mjs';
-import { agentMetrics, tokenUsage } from './metrics.mjs';
+import { inspectAgentLog } from './metrics.mjs';
 import { openEditor, run, runAgent, stop } from './process.mjs';
 import { scoredOutcomes, writeDashboard, writeReport } from './report.mjs';
 
@@ -336,12 +336,6 @@ function invocation(config, project, id, mode, reasoning) {
   return args;
 }
 
-function eventsFrom(log) {
-  return readFileSync(log, 'utf8').split(/\r?\n/).filter(Boolean).flatMap(line => {
-    try { return [JSON.parse(line)]; } catch { return []; }
-  });
-}
-
 function modelSetupFailure(message) {
   let providerError;
   try { providerError = JSON.parse(message).error; } catch {}
@@ -400,11 +394,10 @@ async function attempt(config, scratch, output, env, id, mode, reasoning, number
     const agent = await runAgent('codex', args, project, attemptEnv, log, path.join(directory, 'agent.stderr.log'), timeout);
     result.seconds = agent.seconds;
     analysisStarted = performance.now();
-    const events = eventsFrom(log);
-    const completed = events.findLast(event => event.type === 'turn.completed');
+    const metrics = inspectAgentLog(project, log, { withGdli: usesGdli(mode), prompt: args.at(-1) });
+    const { events, completed } = metrics;
     result.usage = completed?.usage;
-    result.tokens = tokenUsage(events, args.at(-1));
-    const metrics = agentMetrics(project, events, usesGdli(mode));
+    result.tokens = metrics.tokens;
     result.toolCalls = metrics.toolCalls;
     result.technicalErrors = metrics.technicalErrors;
     if (agent.timedOut) {
@@ -413,7 +406,7 @@ async function attempt(config, scratch, output, env, id, mode, reasoning, number
     }
     else if (agent.code !== 0 || !completed) {
       result.outcome = 'agent-error';
-      result.error = events.findLast(event => event.type === 'turn.failed')?.error?.message ?? `Codex exited with code ${agent.code} without a completed run.`;
+      result.error = metrics.failure ?? `Codex exited with code ${agent.code} without a completed run.`;
     }
     else if (metrics.technicalErrors.length) {
       result.outcome = 'tool-connection-error';

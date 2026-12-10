@@ -274,7 +274,8 @@ function evolutionPage(root, view = readEvolution(root), progress) {
   const changes = view.changes.map(({state, attempt}) => `<article class="evolution-card"><div class="evolution-card-head"><h3>${findingLink(state,concise(state.claim,150))}</h3>${badge(attempt.status)}</div>
     ${reviewContext.controls(state.id,attempt.number)}
     <p>${timeLabel(attempt.landedAt)} · Attempt ${esc(attempt.number)} · ${attempt.approval ? 'Human approved' : 'Automatic delivery'}</p>
-    <p>Delivered commit ${commit(attempt.projectRevision, base, url('/evolution/diff',{id:state.id,attempt:attempt.number}))}</p><p>${diffLink(state, attempt)}</p>${filesSummary(attempt)}
+    <p>Delivered commit ${commit(attempt.projectRevision, base, url('/evolution/diff',{id:state.id,attempt:attempt.number}))}</p><p>${diffLink(state, attempt)}${SHA.test(attempt.baseRevision || '') && SHA.test(attempt.projectRevision || '') && attempt.baseRevision !== attempt.projectRevision ?
+      ` · <a href="${esc(url('/benchmarks/new',{mode:'compare',baseline:attempt.baseRevision,candidate:attempt.projectRevision}))}">Compare revisions</a>` : ''}</p>${filesSummary(attempt)}
     ${verificationText(attempt, state)}<details><summary>Inspect delivered commit in terminal</summary>${command('git show ' + attempt.projectRevision + ' --')}</details>
     <details><summary>Recorded prediction</summary><pre>${esc(JSON.stringify(attempt.prediction, null, 2))}</pre></details></article>`).join('');
   body += section('Delivered changes', '<p class="meta">Commits are delivered locally. A remote commit link works after that commit has been pushed. Use the git command to inspect local commits.</p>' +

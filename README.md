@@ -58,7 +58,9 @@ The bundled, opt-in [GDLI Evolution add-on](addons/gdli_evolution/README.md) use
 
 ## Benchmark GDLI locally
 
-From a source checkout, run `npm run benchmark -- --verify` to check the bundled Arena fixtures without model calls. The benchmark is an optional developer tool. The installer, npm package, and Asset Library downloads ship the add-ons. Benchmark reports stay in the checkout's Git-ignored `.gdli/benchmarks/` directory by default. [Run and maintain the debugging benchmark](scripts/benchmark/README.md)
+Open **Benchmarks** in `gdli traces dashboard` or run `gdli benchmark help` to save cases and submit project checks or agent comparisons on demand. [Project benchmarks](addons/godot_agent_cli/cli/README.md#benchmark-project-changes)
+
+From a source checkout, run `npm run benchmark -- --verify` to check the bundled Arena fixtures without model calls. The repository suite compares tools on reproducible Godot bugs and saves its reports under `.gdli/benchmarks/`. [Run and maintain the repository benchmark](scripts/benchmark/README.md)
 
 ## Build the distribution
 

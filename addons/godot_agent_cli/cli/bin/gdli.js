@@ -37,6 +37,8 @@ const commandIndex = (() => {
 })();
 const tracesCommand = RAW_ARGS[commandIndex] === 'traces' ||
   (RAW_ARGS[commandIndex] === 'help' && RAW_ARGS[commandIndex + 1] === 'traces');
+const benchmarkCommand = RAW_ARGS[commandIndex] === 'benchmark' ||
+  (RAW_ARGS[commandIndex] === 'help' && RAW_ARGS[commandIndex + 1] === 'benchmark');
 let trace;
 
 function note(stage, target) {
@@ -104,7 +106,7 @@ function flushPendingSession(logFile) {
 // review .gdli/failures.log to see what went wrong this session. The session marker (if any) is flushed
 // just before the first failure of that session.
 function recordFailure(traceCode) {
-  if (tracesCommand) return;
+  if (tracesCommand || benchmarkCommand) return;
   if (trace) trace.event.code = /^[a-zA-Z][a-zA-Z_0-9]{0,47}$/.test(traceCode) ? traceCode : 'other_error';
   try {
     const file = gdliLogPath();
@@ -464,6 +466,12 @@ async function main() {
     const args = RAW_ARGS[commandIndex] === 'help' ? ['help'] : RAW_ARGS.slice(commandIndex + 1);
     if (RAW_ARGS.includes('--json') && !args.includes('--json')) args.push('--json');
     return require('../src/traces').run(projectRoot(), args);
+  }
+  if (benchmarkCommand) {
+    const args = RAW_ARGS[commandIndex] === 'help' ? ['help'] : RAW_ARGS.slice(commandIndex + 1);
+    if (!args.length || args[0].startsWith('-')) args.unshift('help');
+    if (RAW_ARGS.includes('--json') && !args.includes('--json')) args.push('--json');
+    return require('../benchmark/command').run(args);
   }
   const initial = RAW_ARGS[commandIndex];
   const verb = KNOWN_HEADS.has(initial) ? initial : 'unknown';

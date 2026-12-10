@@ -464,3 +464,42 @@ body:has(.terminal.is-open) main { padding-bottom: max(5rem, min(31vh, 24rem)); 
 @media (max-width: 600px) {
   .session-burst-count { display: block; margin-left: 1rem; }
 }
+
+.benchmark-form, .benchmark-run-status { padding: 1rem 1.2rem; }
+.benchmark-form { display: grid; gap: 1rem; }
+.benchmark-form [hidden] { display: none; }
+.benchmark-form > :is(p, details), .benchmark-form fieldset { margin: 0; }
+.benchmark-form label { display: grid; align-content: start; gap: .28rem; font-size: .9rem; }
+.benchmark-form input, .benchmark-form select, .benchmark-form textarea { width: 100%; min-width: 0; }
+.benchmark-form textarea { resize: vertical; min-height: 4rem; padding: .5rem; color: var(--ink); font: inherit; background: var(--input); border: 1px solid var(--line); border-radius: .35rem; }
+.benchmark-form textarea.benchmark-code { font-family: 'IBM Plex Mono', Consolas, monospace; }
+.benchmark-form fieldset { display: grid; gap: .75rem; min-width: 0; padding: .7rem .85rem .85rem; border: 1px solid var(--line); border-radius: .4rem; }
+.benchmark-form legend { padding-inline: .25rem; font-weight: 600; }
+.benchmark-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem 1rem; }
+.benchmark-fields .meta, .benchmark-form label .meta { margin: 0; }
+.benchmark-variants fieldset > div, .benchmark-form details[open] { display: grid; gap: .65rem; }
+.benchmark-form details[open] > :is(label, .benchmark-fields) { margin-top: .65rem; }
+.benchmark-form summary, .benchmark-panel summary { color: var(--link); cursor: pointer; }
+.benchmark-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
+.benchmark-actions [role=status]:empty { display: none; }
+.benchmark-preview { border-top: 1px solid var(--line); padding-top: .9rem; }
+.benchmark-preview h3 { margin-top: 0; }
+.benchmark-preview p { margin: .55rem 0; }
+.benchmark-preview details { margin: .55rem 0 1rem; }
+.benchmark-run-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem 1.25rem; }
+.benchmark-run-facts dt { color: var(--muted); font-size: .83rem; }
+.benchmark-run-facts dd { margin: .2rem 0 0; overflow-wrap: anywhere; }
+.benchmark-run-status { margin-bottom: 1rem; padding-block: .1rem; }
+.benchmark-comparison { table-layout: fixed; white-space: normal; }
+.benchmark-comparison :is(th, td):first-child { width: 32%; }
+.benchmark-comparison td { font-variant-numeric: tabular-nums; }
+.benchmark-comparison td strong { font-size: 1.12rem; }
+.benchmark-comparison-note { margin: .65rem 1rem .8rem; }
+.benchmark-panel > details { margin-bottom: .9rem; }
+.benchmark-panel td:has(.benchmark-artifact), .benchmark-panel td:has(p.error) { white-space: normal; min-width: 12rem; }
+.benchmark-panel td p.error { margin: 0 0 .4rem; }
+.benchmark-artifact { margin: .28rem 0; }
+.benchmark-panel pre, .benchmark-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 18rem; overflow: auto; background: var(--input); border: 1px solid var(--line); border-radius: .35rem; padding: .7rem; margin: .45rem 0; }
+@media (max-width: 650px) {
+  .benchmark-fields, .benchmark-run-facts { grid-template-columns: minmax(0, 1fr); }
+}

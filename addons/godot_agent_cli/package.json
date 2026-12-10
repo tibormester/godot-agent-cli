@@ -1,6 +1,6 @@
 {
   "name": "godot-agent-cli",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Agent-facing CLI that drives a live Godot project over TCP/NDJSON, bundled with the matching GDScript addon.",
   "license": "MIT",
   "author": "Tibor",
