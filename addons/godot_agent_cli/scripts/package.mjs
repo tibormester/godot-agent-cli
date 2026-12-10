@@ -47,7 +47,8 @@ try {
   });
   git('init', '--quiet');
   git('add', '-f', 'addons');
-  git('update-index', '--chmod=+x', addonPath + '/cli/bin/gdli.js', addonPath + '/cli/bin/gdli-evolve.js', 'addons/gdli_evolution/cli.js');
+  git('update-index', '--chmod=+x', addonPath + '/cli/bin/gdli.js', addonPath + '/cli/bin/gdli-evolve.js',
+    addonPath + '/cli/bin/gdli-mcp.js', 'addons/gdli_evolution/cli.js');
   const zip = path.join(dist, pkg.filename.replace(/\.tgz$/, '.zip'));
   git('archive', '--format=zip', '-o', zip, git('write-tree').trim());
   console.log(path.join(dist, pkg.filename) + '\n' + zip);

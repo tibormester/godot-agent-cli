@@ -24,7 +24,8 @@
   "bin": {
     "godot-agent-cli": "cli/bin/gdli.js",
     "gdli": "cli/bin/gdli.js",
-    "gdli-evolve": "cli/bin/gdli-evolve.js"
+    "gdli-evolve": "cli/bin/gdli-evolve.js",
+    "gdli-mcp": "cli/bin/gdli-mcp.js"
   },
   "files": [
     "cli",
