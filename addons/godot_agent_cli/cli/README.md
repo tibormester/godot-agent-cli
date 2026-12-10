@@ -51,6 +51,21 @@ Before starting a sequence, run `gdli inspect --game --mark before_action`. Play
 | Exclude a changing subtree from one diff | `--ignore "HUD/Clock"` with the path or glob from your scene. |
 | Exclude it throughout the session | `gdli ignore add HUD/Clock`. List exclusions with `gdli ignore list` and restore the subtree with `gdli ignore remove HUD/Clock`. |
 
+## Wait for a game condition
+
+Use `wait` when an effect can take a variable number of frames. It returns `met` and `waited_seconds`. A condition that stays false until the deadline returns `met: false`.
+
+| Wait for | Example |
+| --- | --- |
+| A node to appear | `gdli wait HUD/Inventory --within 5` |
+| A property to equal a value | `gdli wait HUD/Inventory --property visible --equals true` |
+| An upcoming signal on a live node | `gdli wait Player --signal died --within 10` |
+| A GDScript expression to return true | `gdli wait --until 'root.get_child_count() > 0'` |
+
+Paths are relative to the current scene. Use a live `@ref` for a node you already found. Signal and property waits default to the scene root if you omit the path. Conditions have five seconds by default. `--within` accepts zero to 60 seconds, and zero checks once. The CLI adds this budget to the request timeout. For expressions, `root` is the current scene, `target` is the chosen node or the root, and `gdli()` can call a synchronous verb. Keep expressions short and free of side effects because GDLI evaluates them every frame.
+
+Signal waits subscribe to the next emission and need an unpaused game. To check a result that may already have happened, wait for a node or property. To compare a delayed result with an earlier scene, record a mark before the action and add `--diff before_action --data` to the wait. `--data` keeps the condition result alongside the diff.
+
 ## Connect to the editor or game
 
 The editor plugin and the game’s autoload listen on `127.0.0.1` when you use the Godot editor binary. GDLI trusts local clients to run commands, including GDScript. Direct remote access is unsupported. Exported games skip server startup in both debug and release builds.
@@ -107,11 +122,11 @@ Saved expressions live in the project’s `.gdli/handles/`. Use `gdli eval --lis
 
 ## Find commands and extensions
 
-With the editor or game open, `gdli verbs` lists the enabled commands, including project plugins. Run `gdli help <verb>` for its arguments and supported flags. Add `--json` to get machine-readable output.
+Run `gdli verbs` to list commands, `gdli help input` to list an area, or `gdli help <verb>` for arguments and examples. The built-in catalog works with Godot closed. With an editor or game open, the commands use its live registry, including enabled project verbs. Add `--offline` to use the built-in catalog without connecting or `--json` for machine-readable output.
 
 Run `gdli traces dashboard` and open **Documentation** to read the bundled guides and browse commands by module. Expand a command to see its arguments and edit or run its example. The bottom chevron opens a persistent shell in the project directory. Use Enter to send a command. GDLI commands in the shell use the dashboard’s named GDLI session.
 
-Built-in help ships with GDLI. The reference uses headless Godot to read project modules and can also use the registry of a running game or editor. Use **Reload command reference** after changing a module. To run gameplay commands, start an instance from the terminal with `gdli launch --headless` or `gdli launch --editor`.
+The dashboard uses headless Godot to read project modules and can also use the registry of a running game or editor. Use **Reload command reference** after changing a module. To run gameplay commands, start an instance from the terminal with `gdli launch --headless` or `gdli launch --editor`.
 
 | Task | Commands to explore |
 | --- | --- |

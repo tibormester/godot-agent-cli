@@ -1,5 +1,16 @@
 const META_VERBS = new Set(['launch', 'status', 'kill', 'check', 'logs', 'install', 'help', 'verbs']);
 
+const CLI_DETAILS = {
+  launch: ['Start a Godot game or editor in this session.', '[--game|--editor] [--scene PATH] [--headless|--foreground] [--in-editor] [--godot PATH]', '--headless'],
+  status: ['Show the Godot processes in this session.', '[PROJECT]', ''],
+  kill: ['Stop GDLI-owned Godot processes in this session.', '[--game|--editor|--both|--in-editor]', ''],
+  check: ['Compile-check GDScript from disk. Uses the connected Godot instance or a headless check.', '', ''],
+  logs: ['Read recent Godot process output in the current session.', '[--tail N] [--game|--editor]'],
+  install: ['Copy the bundled add-on to a Godot project.', '[PROJECT]'],
+  help: ['Show available commands or the help for a specific command.', '[COMMAND] [--offline]', ''],
+  verbs: ['List built-in verbs offline and enabled project verbs when a Godot instance is connected.', '[--offline]', ''],
+};
+
 function printOk(data, json, env, showData) {
   const diff = env && env.diff;
   const marked = env && env.marked;
@@ -66,6 +77,10 @@ function renderVerbHelp(v) {
       out.push(`  ${a.name} <${a.type}>${req}${def}  ${a.help || ''}`);
     }
   }
+  if (Array.isArray(v.examples) && v.examples.length) {
+    out.push('Examples');
+    for (const example of v.examples) out.push(`  gdli ${v.name} ${example}`.trimEnd());
+  }
   return out.join('\n');
 }
 
@@ -98,8 +113,8 @@ usage: gdli <verb> [args] [global flags]
 Set GDLI_SESSION once per shell to run named sessions in parallel (default: default).
   PowerShell: $env:GDLI_SESSION = 'inventory'    Bash/Zsh: export GDLI_SESSION=inventory
 
-No Godot instance is running — but most verbs auto-launch one if needed (game by default; the
-editor for editor-only verbs). Bare eval defaults to a transient, no-window run.
+Most runtime verbs launch Godot when needed. They use the game by default and the editor for
+editor-only commands. Bare eval defaults to a transient headless run.
   gdli launch [--game|--editor] [--scene <path>] [--godot <path>]   default: game
       [--headless | --foreground]                                 no window or normal focus and placement
       [--timeout <dur>] [--timewarning <dur>]                       save session defaults
@@ -119,9 +134,10 @@ Other:
 Client-meta verbs (work offline):
   launch, status, kill, check, logs, install, help, verbs, traces
 
-Once an instance is up, 'gdli verbs' lists every live server verb (scene load, node add, inspect,
-screenshot, ...) and 'gdli help <verb>' details one. --godot/--scene apply to 'gdli launch' only.
+Use 'gdli verbs' to list commands or 'gdli help <verb>' for details and examples. Both use built-in
+help when Godot is offline and discover project verbs while Godot is running. Add --offline to
+either command to read only the bundled reference. --godot/--scene apply to 'gdli launch' only.
 
 ${UNIVERSAL_FLAGS}`;
 
-module.exports = { META_VERBS, printOk, printErr, printLine, renderRegistry, renderVerbHelp, STATIC_USAGE, UNIVERSAL_FLAGS };
+module.exports = { META_VERBS, CLI_DETAILS, printOk, printErr, printLine, renderRegistry, renderVerbHelp, STATIC_USAGE, UNIVERSAL_FLAGS };

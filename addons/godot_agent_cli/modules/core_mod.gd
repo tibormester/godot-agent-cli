@@ -4,6 +4,7 @@ extends RefCounted
 
 const Config := preload("res://addons/godot_agent_cli/core/config.gd")
 const Check := preload("res://addons/godot_agent_cli/core/check_lib.gd")
+const Wait := preload("res://addons/godot_agent_cli/core/wait.gd")
 
 var s
 
@@ -47,6 +48,19 @@ func register_into(server) -> void:
 		"target": "auto",
 		"args": [],
 	})
+	s.registry.register("core", "wait", _wait, {
+		"help": "Wait for a node to exist, a signal, a property value, or a true expression. Returns met and waited_seconds. A deadline returns met:false.",
+		"target": "game", "async": true,
+		"examples": [". --until 'root.get_child_count() > 0' --within 5", "Menu --property visible --equals true", "Player --signal died"],
+		"args": [
+			{"name": "node", "type": "string", "required": false, "help": "scene-relative node path or @ref (default . for a signal, property, or expression)"},
+			{"name": "--signal", "type": "string", "required": false, "help": "next emission on an existing node in an unpaused game"},
+			{"name": "--property", "type": "string", "required": false, "help": "property on an existing node; requires --equals"},
+			{"name": "--equals", "type": "string", "required": false, "help": "expected value, e.g. true, 5, Open, or 'Vector2(1,2)'"},
+			{"name": "--until", "type": "string", "required": false, "help": "short GDScript expression returning bool; root, target, and gdli() are available"},
+			{"name": "--within", "type": "string", "required": false, "default": 5, "help": "condition deadline in seconds, 0 to 60 (0 checks immediately)"},
+		],
+	})
 	s.registry.register("core", "check", _check, {
 		"help": "compile-check every .gd under res://; returns the files that fail to parse (or none).",
 		"target": "auto", "args": [],
@@ -89,6 +103,9 @@ func _ignore_remove(p: Dictionary) -> Variant:
 
 func _ignore_clear(_p: Dictionary) -> Variant:
 	return s.ignore_clear()
+
+func _wait(p: Dictionary) -> Variant:
+	return await Wait.run(s, p)
 
 func _check(_p: Dictionary) -> Variant:
 	return {"failures": Check.failing_scripts("res://")}

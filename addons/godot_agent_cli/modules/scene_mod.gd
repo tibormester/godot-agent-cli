@@ -7,7 +7,8 @@ func register_into(server) -> void:
 	s = server
 	s.registry.register("scene", "scene tree", _tree, {
 		"result_type": TYPE_DICTIONARY,
-		"help": "the scene tree (name/type/path/script), rooted at the scene.",
+		"help": "Read the hierarchy of a scene or subtree, including paths, classes, and scripts. Use inspect for a snapshot with properties and @refs.",
+		"examples": ["--editor --depth 2", "--game --root HUD --depth 1"],
 		"target": "auto",
 		"args": [
 			{"name": "--root", "type": "string", "required": false, "default": "", "help": "subtree root (path or @ref)"},
@@ -16,7 +17,8 @@ func register_into(server) -> void:
 	})
 	s.registry.register("scene", "scene load", _load, {
 		"result_type": TYPE_DICTIONARY,
-		"help": "open a scene (editor) / change the running scene (game). Default = main scene.",
+		"help": "Open a scene tab with --editor or replace the current scene with --game. Returns the scene path. Omit the path to load the project main scene.",
+		"examples": ["--editor res://level.tscn"],
 		"target": "auto", "async": true,
 		"args": [
 			{"name": "path", "type": "string", "required": false, "default": "", "help": "res:// scene path"},
@@ -63,7 +65,7 @@ func _load(p: Dictionary) -> Variant:
 	if path.is_empty():
 		path = str(ProjectSettings.get_setting("application/run/main_scene", ""))
 	if path.is_empty():
-		return s.err("bad_params", "no path and no main scene configured")
+		return s.err("bad_params", "No project main scene is configured. Pass a res:// path to the scene you want to load.")
 	if s.is_editor():
 		var ei = s.editor_interface()
 		if ei == null:

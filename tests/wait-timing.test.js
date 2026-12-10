@@ -12,3 +12,11 @@ test('snapshot-free waits receive the same timeout allowance as marked and diffe
   assert.equal(settleAllowanceMs(['node','call','.','get_name']),0);
   assert.equal(settleAllowanceMs(['--ticks','0']),0);
 });
+
+test('game conditions add their deadline to the client wait budget', () => {
+  assert.equal(settleAllowanceMs(['wait', 'HUD']), 5000);
+  assert.equal(settleAllowanceMs(['wait', 'HUD', '--within', '0']), 0);
+  assert.equal(settleAllowanceMs(['wait', 'HUD', '--within', '10', '--time', '0.5']), 10500);
+  assert.equal(settleAllowanceMs(['wait', 'HUD', '--within', '1000']), 60000);
+  assert.equal(settleAllowanceMs(['custom', '--within', '10']), 0);
+});

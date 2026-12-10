@@ -98,6 +98,9 @@ test('the reference uses the same registry offline and in a running GDLI session
   assert.equal(customAvailable, true);
   const custom = groups.find(group => group.id === 'project:fixture');
   assert.equal(custom.commands[0].example, 'gdli fixture count');
+  const cliWait = run(['wait', '--game', '--until', 'root.get_child_count() == 0', '--within', '1', '--json']);
+  assert.equal(cliWait.status, 0, cliWait.stderr || cliWait.stdout);
+  assert.equal(JSON.parse(cliWait.stdout).data.met, true);
   const result = run(['fixture', 'count']);
   assert.deepEqual(JSON.parse(result.stdout), {count:42});
   for (const argv of [['node','get','.'], ['class','info','Node'], ['eval','root.get_child_count()']]) {

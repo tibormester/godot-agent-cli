@@ -9,14 +9,16 @@ func register_into(server) -> void:
 	var path_arg := {"name": "path", "type": "string", "required": true, "default": "", "help": "node path or @ref"}
 	s.registry.register("node", "node get", _node_get, {
 		"result_type": TYPE_DICTIONARY,
-		"help": "a node's properties (codec-encoded), script, groups, children.",
+		"help": "Read one node's properties, script path, groups, and child names. Find its path or @ref with inspect. Use --grep to keep only relevant properties.",
+		"examples": [". --grep '^(position|visible)$'"],
 		"target": "auto",
 		"args": [path_arg,
 			{"name": "--grep", "type": "string", "required": false, "default": "", "help": "regex over property names"}],
 	})
 	s.registry.register("node", "node set", _node_set, {
 		"result_type": TYPE_DICTIONARY,
-		"help": "set one property (value decoded via codec / expression), read back.",
+		"help": "Set one property on a live node and read it back. Use --game for a runtime change or --editor for an edit in the open scene.",
+		"examples": ["--game Label text 'Hello'", "--editor Sprite2D position 'Vector2(20,30)'"],
 		"target": "auto",
 		"args": [path_arg,
 			{"name": "property", "type": "string", "required": true, "default": "", "help": "property name"},
@@ -42,7 +44,8 @@ func register_into(server) -> void:
 		"args": [path_arg, {"name": "new_parent", "type": "string", "required": true, "default": "", "help": "new parent path or @ref"}],
 	})
 	s.registry.register("node", "node call", _call, {
-		"help": "call a method with codec-decoded args; returns the encoded result.",
+		"help": "Run a method on a live node and return its result. Use --args for a JSON array of arguments or --diff to see changes.",
+		"examples": [". get_child_count"],
 		"target": "auto",
 		"args": [path_arg,
 			{"name": "method", "type": "string", "required": true, "default": "", "help": "method name"},
@@ -61,7 +64,7 @@ func register_into(server) -> void:
 func _node_get(p: Dictionary) -> Variant:
 	var node = s.resolve_node(str(p.get("path", "")))
 	if node == null:
-		return s.err("not_found", "node not found: " + str(p.get("path", "")))
+		return s.err("not_found", "Node %s was not found. Run gdli inspect in the same instance for paths and fresh @refs." % str(p.get("path", "")))
 	var props := {}
 	for prop in node.get_property_list():
 		var usage: int = prop["usage"]
@@ -97,7 +100,7 @@ func _node_get(p: Dictionary) -> Variant:
 func _node_set(p: Dictionary) -> Variant:
 	var node = s.resolve_node(str(p.get("path", "")))
 	if node == null:
-		return s.err("not_found", "node not found: " + str(p.get("path", "")))
+		return s.err("not_found", "Node %s was not found. Run gdli inspect in the same instance for paths and fresh @refs." % str(p.get("path", "")))
 	var prop := str(p.get("property", ""))
 	if prop.is_empty():
 		return s.err("bad_params", "missing property")
@@ -135,7 +138,7 @@ func _set_property(node: Node, prop: String, raw: Variant) -> Dictionary:
 		elif result == OK:
 			return {}
 		return s.err("bad_params", "cannot set property: " + prop)
-	return s.err("bad_params", "property not found: " + prop)
+	return s.err("bad_params", "Property %s was not found. Run gdli node get on the same node to list its properties." % prop)
 
 func _assign_instance_property(node: Node, prop: String, value: Variant) -> bool:
 	# Object.set silently ignores an invalid assignment. Indexed assignment reaches
@@ -193,7 +196,7 @@ func _add(p: Dictionary) -> Variant:
 func _remove(p: Dictionary) -> Variant:
 	var node = s.resolve_node(str(p.get("path", "")))
 	if node == null:
-		return s.err("not_found", "node not found: " + str(p.get("path", "")))
+		return s.err("not_found", "Node %s was not found. Run gdli inspect in the same instance for paths and fresh @refs." % str(p.get("path", "")))
 	var rel = s.rel_path(node)
 	var name := str(node.name)
 	var parent: Node = node.get_parent()
@@ -209,7 +212,7 @@ func _remove(p: Dictionary) -> Variant:
 func _reparent(p: Dictionary) -> Variant:
 	var node = s.resolve_node(str(p.get("path", "")))
 	if node == null:
-		return s.err("not_found", "node not found: " + str(p.get("path", "")))
+		return s.err("not_found", "Node %s was not found. Run gdli inspect in the same instance for paths and fresh @refs." % str(p.get("path", "")))
 	var np = s.resolve_node(str(p.get("new_parent", "")))
 	if np == null:
 		return s.err("not_found", "new parent not found: " + str(p.get("new_parent", "")))
@@ -224,7 +227,7 @@ func _reparent(p: Dictionary) -> Variant:
 func _call(p: Dictionary) -> Variant:
 	var node = s.resolve_node(str(p.get("path", "")))
 	if node == null:
-		return s.err("not_found", "node not found: " + str(p.get("path", "")))
+		return s.err("not_found", "Node %s was not found. Run gdli inspect in the same instance for paths and fresh @refs." % str(p.get("path", "")))
 	var method := str(p.get("method", ""))
 	if not node.has_method(method):
 		return s.err("bad_params", "method not found: " + method)
@@ -254,7 +257,7 @@ func _call(p: Dictionary) -> Variant:
 func _attach(p: Dictionary) -> Variant:
 	var node = s.resolve_node(str(p.get("path", "")))
 	if node == null:
-		return s.err("not_found", "node not found: " + str(p.get("path", "")))
+		return s.err("not_found", "Node %s was not found. Run gdli inspect in the same instance for paths and fresh @refs." % str(p.get("path", "")))
 	var sp := str(p.get("script", ""))
 	var scr := load(sp) as Script
 	if scr == null:
@@ -270,7 +273,7 @@ func _attach(p: Dictionary) -> Variant:
 func _detach(p: Dictionary) -> Variant:
 	var node = s.resolve_node(str(p.get("path", "")))
 	if node == null:
-		return s.err("not_found", "node not found: " + str(p.get("path", "")))
+		return s.err("not_found", "Node %s was not found. Run gdli inspect in the same instance for paths and fresh @refs." % str(p.get("path", "")))
 	node.set_script(null)
 	if node.get_script() != null:
 		return s.err("handler_error", "could not detach script")

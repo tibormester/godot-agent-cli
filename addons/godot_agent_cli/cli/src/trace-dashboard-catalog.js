@@ -1,4 +1,4 @@
-const { META_VERBS, renderVerbHelp, STATIC_USAGE, UNIVERSAL_FLAGS } = require('./format');
+const { META_VERBS, CLI_DETAILS, renderVerbHelp, STATIC_USAGE, UNIVERSAL_FLAGS } = require('./format');
 const builtin = require('../docs/builtin-verbs.json');
 
 const moduleTitles = {
@@ -7,15 +7,6 @@ const moduleTitles = {
   eval: 'GDScript', file: 'Project files', traces: 'Tracing and reviews',
 };
 const builtinByName = new Map(builtin.map(command => [command.name, command]));
-const cliDetails = {
-  launch: ['Start a Godot game or editor in this session.', '[--game|--editor] [--scene PATH] [--headless|--foreground] [--in-editor] [--godot PATH]', '--headless'],
-  status: ['Show the Godot processes in this session.', '[PROJECT]', ''],
-  kill: ['Stop GDLI-owned Godot processes in this session.', '[--game|--editor|--both|--in-editor]', ''],
-  check: ['Compile-check the project’s GDScript files.', '', ''],
-  install: ['Copy the bundled add-on to a Godot project.', '[PROJECT]'],
-  help: ['Show available commands or the help for a specific command.', '[COMMAND]', ''],
-  verbs: ['List the enabled runtime commands and project extensions.', '', ''],
-};
 const traceDetails = {
   help: ['Show tracing help.'],
   status: ['Check recording status and acknowledge any recording issues with --clear-errors.'],
@@ -94,7 +85,7 @@ function catalogGroups(registries, disabled) {
     return groups.get(id).commands;
   }
   const cli = group('cli', moduleTitles.cli, 'cli', STATIC_USAGE);
-  for (const name of [...META_VERBS].sort()) cli.push(clientCommand(name, cliDetails[name]));
+  for (const name of [...META_VERBS].sort()) cli.push(clientCommand(name, CLI_DETAILS[name]));
   for (const verb of [...runtime.values()].sort((a, b) => a.name.localeCompare(b.name))) {
     if (META_VERBS.has(verb.name)) continue; // The CLI intercepts these names.
     const isBuiltin = verb.origin === 'builtin' || (!verb.origin && builtinByName.get(verb.name)?.module === verb.module);

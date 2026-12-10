@@ -15,11 +15,13 @@ func register_into(server) -> void:
 		{"name": "--mods", "type": "json", "required": false, "default": [], "help": "modifiers: shift/ctrl/alt/meta"},
 	]
 	s.registry.register("input", "click", _click, {
-		"help": "click at x y or --ref.", "target": "game",
+		"help": "Send a mouse click to the running game. Use a window position or a control from inspect --ui. Add --diff to see the click's effects.",
+		"examples": ["--ref '@e4' --diff --ticks 1", "640 360"], "target": "game",
 		"args": pos_args + [{"name": "--button", "type": "string", "required": false, "default": "left", "help": "left|right|middle"}],
 	})
 	s.registry.register("input", "drag", _drag, {
-		"help": "press at (x y), move to (x2 y2), then release unless --hold.", "target": "game",
+		"help": "Drag between two window positions or node references. The mouse is released by default. With --hold, use release to finish.",
+		"examples": ["--ref '@e4' --ref2 '@e6' --diff"], "target": "game",
 		"args": [
 			{"name": "x", "type": "float", "required": false, "default": 0.0, "help": "from x (omit if --ref)"},
 			{"name": "y", "type": "float", "required": false, "default": 0.0, "help": "from y (omit if --ref)"},
@@ -39,7 +41,8 @@ func register_into(server) -> void:
 		"help": "move the mouse to x y or --ref.", "target": "game", "args": pos_args,
 	})
 	s.registry.register("input", "key", _key, {
-		"help": "press+release a key by name; optionally --hold or --release.", "target": "game",
+		"help": "Send a Godot key by name. Presses and releases by default. Use act for a project InputMap action.",
+		"examples": ["Space --diff"], "target": "game",
 		"args": [
 			{"name": "key", "type": "string", "required": true, "default": "", "help": "key name"},
 			{"name": "--mods", "type": "json", "required": false, "default": [], "help": "modifiers"},
@@ -47,7 +50,8 @@ func register_into(server) -> void:
 			{"name": "--release", "type": "bool", "required": false, "default": false, "help": "release without pressing"}],
 	})
 	s.registry.register("input", "enter text", _enter_text, {
-		"help": "focus a text input, insert text, and optionally submit it.",
+		"help": "Insert text into a LineEdit or TextEdit in the running game. Uses the focused or only visible field unless you pass a ref.",
+		"examples": ["'Player one' --ref '@e4' --clear --submit"],
 		"target": "game",
 		"async": true,
 		"args": [
@@ -57,7 +61,8 @@ func register_into(server) -> void:
 			{"name": "--submit", "type": "bool", "required": false, "default": false, "help": "press Enter after inserting text"}],
 	})
 	s.registry.register("input", "act", _act, {
-		"help": "fire an input action; optionally --hold or --release. Must exist in the InputMap.", "target": "game",
+		"help": "Fire a named InputMap action in the game, regardless of key binding. Presses and releases by default. Add --diff to see changes.",
+		"examples": ["ui_accept --diff --ticks 1"], "target": "game",
 		"args": [
 			{"name": "action", "type": "string", "required": true, "default": "", "help": "action name"},
 			{"name": "--hold", "type": "bool", "required": false, "default": false, "help": "press without releasing"},
@@ -134,7 +139,7 @@ func _motion(pos: Vector2, relative: Vector2, p: Dictionary) -> void:
 
 func _click(p: Dictionary) -> Variant:
 	if s.is_editor():
-		return s.err("game_only", "input runs on the game instance")
+		return s.err("game_only", "Player input needs the running game. Use --game.")
 	var pos = _pos(p)
 	if s.is_err(pos): return pos
 	var idx := _button_index(str(p.get("button", "left")))
@@ -145,7 +150,7 @@ func _click(p: Dictionary) -> Variant:
 
 func _drag(p: Dictionary) -> Variant:
 	if s.is_editor():
-		return s.err("game_only", "input runs on the game instance")
+		return s.err("game_only", "Player input needs the running game. Use --game.")
 	var a = _pos(p)
 	if s.is_err(a): return a
 	var b = _pos2(p)
@@ -160,7 +165,7 @@ func _drag(p: Dictionary) -> Variant:
 
 func _release(p: Dictionary) -> Variant:
 	if s.is_editor():
-		return s.err("game_only", "input runs on the game instance")
+		return s.err("game_only", "Player input needs the running game. Use --game.")
 	var pos = _pos(p)
 	if s.is_err(pos): return pos
 	var idx := _button_index(str(p.get("button", "left")))
@@ -170,7 +175,7 @@ func _release(p: Dictionary) -> Variant:
 
 func _hover(p: Dictionary) -> Variant:
 	if s.is_editor():
-		return s.err("game_only", "input runs on the game instance")
+		return s.err("game_only", "Player input needs the running game. Use --game.")
 	var pos = _pos(p)
 	if s.is_err(pos): return pos
 	_motion(pos, Vector2.ZERO, p)
@@ -178,7 +183,7 @@ func _hover(p: Dictionary) -> Variant:
 
 func _key(p: Dictionary) -> Variant:
 	if s.is_editor():
-		return s.err("game_only", "input runs on the game instance")
+		return s.err("game_only", "Player input needs the running game. Use --game.")
 	var name := str(p.get("key", ""))
 	var keycode := OS.find_keycode_from_string(name)
 	if keycode == KEY_NONE:
@@ -201,7 +206,7 @@ func _key(p: Dictionary) -> Variant:
 
 func _enter_text(p: Dictionary) -> Variant:
 	if s.is_editor():
-		return s.err("game_only", "input runs on the game instance")
+		return s.err("game_only", "Player input needs the running game. Use --game.")
 	var target = _resolve_text_input(str(p.get("ref", "")))
 	if s.is_err(target):
 		return target
@@ -285,10 +290,10 @@ func _unicode_for_key(name: String, keycode: int, p: Dictionary) -> int:
 
 func _act(p: Dictionary) -> Variant:
 	if s.is_editor():
-		return s.err("game_only", "input runs on the game instance")
+		return s.err("game_only", "Player input needs the running game. Use --game.")
 	var action := str(p.get("action", ""))
 	if not InputMap.has_action(action):
-		return s.err("bad_params", "action not in InputMap: " + action)
+		return s.err("bad_params", "Action %s is absent from the project InputMap. Check Project Settings > Input Map or use gdli key for a named key." % action)
 	var sequence := [true, false]
 	if bool(p.get("hold", false)):
 		sequence = [true]
@@ -303,7 +308,7 @@ func _act(p: Dictionary) -> Variant:
 
 func _scroll(p: Dictionary) -> Variant:
 	if s.is_editor():
-		return s.err("game_only", "input runs on the game instance")
+		return s.err("game_only", "Player input needs the running game. Use --game.")
 	var pos = _pos(p)
 	if s.is_err(pos): return pos
 	var idx := MOUSE_BUTTON_WHEEL_DOWN
