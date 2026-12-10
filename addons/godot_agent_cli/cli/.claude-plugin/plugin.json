@@ -1,0 +1,12 @@
+{
+  "name": "gdli",
+  "version": "0.1.0",
+  "description": "Discover GDLI playtesting tools and view Godot screenshots in Claude Code.",
+  "author": { "name": "Tibor" },
+  "mcpServers": {
+    "godot": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/bin/gdli-mcp.js"]
+    }
+  }
+}
