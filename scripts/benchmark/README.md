@@ -2,9 +2,11 @@
 
 The benchmark measures whether an agent can fix a reported Godot bug and how long it takes. Each attempt starts from a fresh project copy. A separate headless Godot process applies and checks the submitted repair. The report records elapsed time, outcomes, token usage when available, and the patch for a style review.
 
+The harness is an optional tool in the source checkout. Its runner, graders, dashboard generator, and Windows process helper live together in `scripts/benchmark/`. Godot skips this directory during project imports. Normal plugin installation, the published npm package, and Asset Library downloads only use the add-on payload. If your project vendors the entire Git checkout and you only need GDLI, use `gdli install .` or AssetLib to install the add-ons directly.
+
 ## Run the benchmark
 
-Run from the repository root with Node, Git, Godot, and a signed-in Codex CLI.
+Run from the repository root with Node.js 18.17 or later, npm, Git, and Godot. The fixtures are verified with Godot 4.7. Arena uses the demo already in this repository. For agent runs, install and sign in to the Codex CLI and choose a model your account can access with `--model`. The Windows process helper uses Windows PowerShell.
 
 ```powershell
 npm run benchmark -- --verify
@@ -17,7 +19,7 @@ npm run benchmark
 npm run benchmark -- --cases inventory-rejection --modes shell,gdli --model gpt-5.6-sol --reasoning low --timeout 90 --retries 1
 ```
 
-Select `--suite elemental` for Elemental Delivery or `--suite all` for one run and dashboard covering both projects. The runner snapshots the committed game from the sibling `GameDevJam` directory by default. Use `--project` for another checkout path and `--revision` to pin a commit. The source revision is recorded in the summary.
+Select `--suite elemental` for Elemental Delivery or `--suite all` for one run and dashboard covering both projects. These runs need a separate Elemental Delivery Git checkout and `tar` on your PATH. The runner snapshots the committed game from the sibling `GameDevJam` directory by default. Use `--project` for another checkout path and `--revision` to pin a commit. The fixtures were verified at `329b19ad159122ef080381a1cac1d145bf267963`. The source revision is recorded in the summary.
 
 ```powershell
 npm run benchmark -- --verify --suite all --modes shell,elemental
@@ -46,7 +48,7 @@ Use `--model` to select a Codex model and `--godot` if GDLI's Godot discovery ne
 
 The shell, computer-use, and OREBRON modes start from tool-free fixtures. The runner checks fixture paths and scripts for GDLI context and flags explicit GDLI commands in their agent traces. The arena fixture strips the demo console, tutorial resources, and GDLI action names in every mode so that the task surface is identical.
 
-Pass the executable paths when running the optional modes.
+Pass the executable paths when running the optional modes. Install or build the executables separately. If you store tools inside this checkout, use the Git-ignored `.gdli/benchmark-tools/` directory.
 
 ```powershell
 npm run benchmark -- --modes gdli,computer-use --computer-use-bin 'C:\tools\computer-use.exe'
@@ -59,7 +61,7 @@ The GDLI and OREBRON prompts point to local startup documentation and require th
 
 ## Read the results
 
-The runner writes `index.html` and `summary.json` under `.gdli/benchmarks/run-*` and prints their location. Open `index.html` directly in a browser. It uses local files and updates after each completed attempt. Refresh the page to see new results. To regenerate a dashboard for an existing summary, run `npm run benchmark -- --report '.gdli/benchmarks/run-EXAMPLE/summary.json'`.
+The runner writes `index.html` and `summary.json` under the Git-ignored `.gdli/benchmarks/run-*` and prints their location. With `--output`, choose a directory outside the checkout or another Git-ignored location. Open `index.html` directly in a browser. It uses local files and updates after each completed attempt. Refresh the page to see new results. To regenerate a dashboard for an existing summary, run `npm run benchmark -- --report '.gdli/benchmarks/run-EXAMPLE/summary.json'`.
 
 The dashboard reports medians for all scored attempts and for passes. Agent time covers the Codex invocation through completion or timeout. The run-time breakdown includes fixture preflight, per-attempt setup, scored and unscored agent time, grading, and cleanup. Wall time also includes runner startup, report writes, and removal of disposable fixtures.
 
@@ -67,9 +69,13 @@ Token usage comes from Codex's provider usage fields when present. Cached input 
 
 Each attempt keeps a Codex trace, repair patch, and available grader logs and screenshots. The summary includes shell batches, submitted top-level shell commands by executable, exact instrumented GDLI invocations by verb with timing and outcome, and MCP calls by tool. Shell command counts describe submitted shell text. Commands invoked inside scripts, loops, or nested shells may require reading the trace.
 
+Review run files before sharing them. Traces can contain prompt and tool output, file paths, and project source. Screenshots and patches can include project content.
+
 Disposable fixtures disable Godot's user-directory log files so a sandboxed relaunch can start without access to that directory. The runner and tools still capture process output.
 
 Connection and agent timeouts, process errors, and grader infrastructure errors discard the run. This includes a stalled GDLI connection that the CLI recovered before sending the command. Each gets up to two fresh reruns by default. Use `--retries 0` to disable reruns. Discarded runs keep their original diagnostics and do not enter time, pass rate, or tool use totals. Exhausted reruns count as setup errors and return a nonzero exit code. Incorrect repairs and missing visual evidence are scored failures.
+
+On Windows the runner puts each Codex attempt in a job that closes any Godot processes it started when the agent exits or hits its deadline. If Windows still locks a fixture, the runner retains that directory, reports the path, preserves the case results, and exits nonzero. The one-line cases call for a short verification because the grader tests the saved patch independently.
 
 ## Maintain the suite
 

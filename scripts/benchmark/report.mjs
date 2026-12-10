@@ -168,7 +168,8 @@ function attemptRow(root, row) {
 function renderDashboard(summaryPath, report) {
   const root = path.dirname(summaryPath);
   const output = path.join(root, 'index.html');
-  const status = { running: 'In progress', verified: 'Fixtures verified', complete: 'Complete', 'setup-error': 'Setup error' };
+  const status = { running: 'In progress', verified: 'Fixtures verified', complete: 'Complete',
+    'setup-error': 'Setup error', 'cleanup-error': 'Fixture cleanup incomplete' };
   const projectRevision = report.sourceRevision ? ' · Elemental revision ' + escape(report.sourceRevision.slice(0, 12)) : '';
   const attempts = report.planned == null ? count(report.totals.attempts) :
     count(report.totals.attempts) + ' / ' + count(report.planned);
@@ -189,6 +190,8 @@ function renderDashboard(summaryPath, report) {
     report.totals.discardedRuns + '</dd></div><div><dt>Setup errors</dt><dd>' +
     report.totals.setupErrors + '</dd></div></dl>' +
     (report.error ? '<pre class="issue">' + escape(report.error) + '</pre>' : '') +
+    (report.cleanupWarnings ?? []).map(warning => '<p class="issue">Retained fixture ' + escape(warning.directory) +
+      '</p><pre>' + escape(warning.error) + '</pre>').join('') +
     '<section><h2>Run time</h2><dl class="stats compact">' + cost.map(([label, value]) =>
       '<div><dt>' + label + '</dt><dd title="' + seconds(value) + '">' + duration(value) + '</dd></div>').join('') +
     '</dl><p>Run-time totals include retries. Agent time excludes fixture preparation and grading.</p>' +

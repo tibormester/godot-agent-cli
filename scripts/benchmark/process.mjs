@@ -1,6 +1,8 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, openSync } from 'node:fs';
+import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 import processes from '../../addons/godot_agent_cli/cli/src/processes.js';
 
 const windows = process.platform === 'win32';
@@ -27,16 +29,32 @@ export async function openEditor(godot, args, env) {
   return child;
 }
 
-export function runAgent(args, cwd, env, log, errors, timeout) {
+const windowsLauncher = Buffer.from(`
+  const { spawnSync } = require('node:child_process');
+  const [command, ...args] = JSON.parse(process.env.GDLI_BENCHMARK_COMMAND);
+  delete process.env.GDLI_BENCHMARK_NODE;
+  delete process.env.GDLI_BENCHMARK_LAUNCHER;
+  delete process.env.GDLI_BENCHMARK_COMMAND;
+  const result = spawnSync(command, args, { stdio: 'inherit', windowsHide: true });
+  if (result.error) console.error(result.error.message);
+  process.exitCode = result.status ?? 1;
+`).toString('base64');
+
+export function runAgent(command, args, cwd, env, log, errors, timeout) {
   const started = performance.now();
   const stdout = openSync(log, 'w');
   let stderr;
   let child;
   try {
     stderr = openSync(errors, 'w');
-    child = spawn('codex', args, {
-      cwd, env, windowsHide: true, detached: !windows, stdio: ['ignore', stdout, stderr],
-    });
+    const options = { cwd, env, windowsHide: true, detached: !windows, stdio: ['ignore', stdout, stderr] };
+    if (windows) {
+      const powershell = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const wrapper = fileURLToPath(new URL('./agent-job.ps1', import.meta.url));
+      options.env = { ...env, GDLI_BENCHMARK_NODE: process.execPath, GDLI_BENCHMARK_LAUNCHER: windowsLauncher,
+        GDLI_BENCHMARK_COMMAND: JSON.stringify([command, ...args]) };
+      child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', wrapper], options);
+    } else child = spawn(command, args, options);
   } finally {
     closeSync(stdout);
     if (stderr !== undefined) closeSync(stderr);
@@ -46,7 +64,8 @@ export function runAgent(args, cwd, env, log, errors, timeout) {
     let timedOut = false;
     const deadline = setTimeout(() => {
       timedOut = true;
-      stop(child).catch(reject);
+      if (windows) child.kill(); // Closing the job handle terminates every descendant.
+      else stop(child).catch(reject);
     }, timeout * 1000);
     child.once('error', error => {
       clearTimeout(deadline);

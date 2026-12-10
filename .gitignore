@@ -8,7 +8,7 @@ node_modules/
 # Packaging output
 dist/
 
-# gdli runtime: launch logs + screenshot output
+# GDLI runtime output, local benchmark reports, and optional benchmark binaries
 *.gdli.log
 .gdli/
 screenshots/

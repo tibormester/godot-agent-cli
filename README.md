@@ -55,10 +55,13 @@ The bundled, opt-in [GDLI Evolution add-on](addons/gdli_evolution/README.md) use
 - [Agent skills](addons/godot_agent_cli/skills/) — give a coding agent a workflow for debugging, playtesting, or extending GDLI.
 - [Plugin authoring guide](addons/godot_agent_cli/cli/docs/PLUGINS.md) — add commands specific to your game.
 - [Review GDLI usage](addons/godot_agent_cli/cli/README.md#review-gdli-usage) — record calls locally, inspect bursts and review experiments with their original evidence.
-- [Debugging benchmark](scripts/benchmark/README.md) — compare agents on reproducible Godot bugs with automatic grading.
+
+## Benchmark GDLI locally
+
+From a source checkout, run `npm run benchmark -- --verify` to check the bundled Arena fixtures without model calls. The benchmark is an optional developer tool. The installer, npm package, and Asset Library downloads ship the add-ons. Benchmark reports stay in the checkout's Git-ignored `.gdli/benchmarks/` directory by default. [Run and maintain the debugging benchmark](scripts/benchmark/README.md)
 
 ## Build the distribution
 
-With Git, npm and tar on your PATH, run `npm run package` from this checkout. It writes the `godot-agent-cli` npm tarball and Godot Asset Library ZIP under `addons/godot_agent_cli/dist/`. Both include Core and Evolution at matching revisions. The ZIP also includes the example arena. To inspect the npm release before publishing, run `npm run npm:dry-run`.
+With Git, npm, and GNU tar on your PATH, run `npm run package` from this checkout. On Windows, use the tar bundled with Git for Windows. The build writes the `godot-agent-cli` npm tarball and Godot Asset Library ZIP under `addons/godot_agent_cli/dist/`. Both include Core and Evolution at matching revisions. The ZIP also includes the example arena. To inspect the npm release before publishing, run `npm run npm:dry-run`.
 
 [MIT license](LICENSE)

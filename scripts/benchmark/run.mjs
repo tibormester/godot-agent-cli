@@ -4,16 +4,17 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
-import launch from '../addons/godot_agent_cli/cli/src/launch.js';
-import processes from '../addons/godot_agent_cli/cli/src/processes.js';
-import { assertToolFree, cli, inject, installGdli, prepareArena, suites } from './benchmark/cases.mjs';
-import { prepareVisual } from './benchmark/elemental/visual.mjs';
-import { collectEvidence } from './benchmark/evidence.mjs';
-import { agentMetrics, tokenUsage } from './benchmark/metrics.mjs';
-import { openEditor, run, runAgent, stop } from './benchmark/process.mjs';
-import { scoredOutcomes, writeDashboard, writeReport } from './benchmark/report.mjs';
+import launch from '../../addons/godot_agent_cli/cli/src/launch.js';
+import processes from '../../addons/godot_agent_cli/cli/src/processes.js';
+import { assertToolFree, cli, inject, installGdli, prepareArena, suites } from './cases.mjs';
+import { prepareVisual } from './elemental/visual.mjs';
+import { collectEvidence } from './evidence.mjs';
+import { agentMetrics, tokenUsage } from './metrics.mjs';
+import { openEditor, run, runAgent, stop } from './process.mjs';
+import { scoredOutcomes, writeDashboard, writeReport } from './report.mjs';
 
-const repo = fileURLToPath(new URL('../', import.meta.url));
+const repo = fileURLToPath(new URL('../../', import.meta.url));
+const harness = fileURLToPath(new URL('./', import.meta.url));
 const modes = ['shell', 'gdli', 'elemental', 'computer-use', 'orebron'];
 const reasoningLevels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const usesGdli = mode => mode === 'gdli' || mode === 'elemental';
@@ -186,7 +187,7 @@ function prepareFixtures(config, scratch, output, env) {
       if (config.spec.cases[id].category === 'visual') {
         const project = path.join(scratch, `source-${id}`);
         cpSync(base, project, { recursive: true });
-        prepareVisual(project, path.join(repo, 'scripts/benchmark/elemental/visual_support.gd'), id);
+        prepareVisual(project, path.join(harness, 'elemental', 'visual_support.gd'), id);
         importProject(config.consoleGodot, project, env);
         bases.set(id, project);
       } else bases.set(id, base);
@@ -328,10 +329,10 @@ function invocation(config, project, id, mode, reasoning) {
     args.push(...mcp(config['orebron-bin'], ['--project', project, '--godot', config.consoleGodot], project));
   }
 
-  const visual = config.spec.cases[id].category === 'visual'
+  const verification = config.spec.cases[id].category === 'visual'
     ? '\n\nReproduce in a windowed game and inspect and capture the relevant state before editing. Relaunch from disk after the edit, repeat the same steps at the same size, and inspect and capture the corrected state. Let any interface animation finish before capturing. F6 selects 1280×720 and F7 selects 800×600. Save benchmark-evidence/before.png and benchmark-evidence/after.png using F8 and F9, or write those files with your assigned screenshot tool. Put other verification artifacts outside the repair directories.\n\n'
-    : '';
-  args.push(`${config.spec.cases[id].prompt}\n\n${toolInstructions[mode]}${visual} Use only the assigned tools and work only in the current project. Save the repair under ${config.spec.repair.join(', ')}. Keep the patch focused and follow the existing GDScript conventions. Briefly report the cause, the fix, and how you verified it.`);
+    : '\n\nThe independent grader checks the saved repair from disk. Keep your own verification focused and finish once you have a patch and a short check. You can leave a running game in place after live investigation. If you run Godot for a headless check, use the engine in GODOT_BIN and an exit condition such as --quit-after 120.\n\n';
+  args.push(`${config.spec.cases[id].prompt}\n\n${toolInstructions[mode]}${verification} Use only the assigned tools and work only in the current project. Save the repair under ${config.spec.repair.join(', ')}. Keep the patch focused and follow the existing GDScript conventions. Briefly report the cause, the fix, and how you verified it.`);
   return args;
 }
 
@@ -374,7 +375,7 @@ async function attempt(config, scratch, output, env, id, mode, reasoning, number
     if (usesGdli(mode)) installGdli(repo, project, mode === 'elemental' ? config.elementalAddon : undefined);
     if (mode === 'orebron') {
       mkdirSync(path.join(project, path.dirname(orebronStartup)), { recursive: true });
-      cpSync(path.join(repo, 'scripts/benchmark', path.basename(orebronStartup)), path.join(project, orebronStartup));
+      cpSync(path.join(harness, path.basename(orebronStartup)), path.join(project, orebronStartup));
     }
     inject(project, config.spec, id);
     const baseline = commitFixture(cwd);
@@ -396,7 +397,7 @@ async function attempt(config, scratch, output, env, id, mode, reasoning, number
     result.setupSeconds = (performance.now() - started) / 1000;
     phase = 'agent';
     const args = invocation(config, project, id, mode, reasoning);
-    const agent = await runAgent(args, project, attemptEnv, log, path.join(directory, 'agent.stderr.log'), timeout);
+    const agent = await runAgent('codex', args, project, attemptEnv, log, path.join(directory, 'agent.stderr.log'), timeout);
     result.seconds = agent.seconds;
     analysisStarted = performance.now();
     const events = eventsFrom(log);
@@ -491,14 +492,14 @@ async function runSuite(config, env, output, state, publish) {
   try {
     mkdirSync(suiteOutput, { recursive: true });
     config.grader = path.join(scratch, 'grade.gd');
-    cpSync(path.join(repo, 'scripts/benchmark', config.spec.grader), config.grader);
+    cpSync(path.join(harness, config.spec.grader), config.grader);
     if (config.cases.some(id => config.spec.cases[id].category === 'visual')) {
       config.visualGrader = path.join(scratch, 'visual_grade.gd');
-      cpSync(path.join(repo, 'scripts/benchmark/elemental/visual_grade.gd'), config.visualGrader);
+      cpSync(path.join(harness, 'elemental', 'visual_grade.gd'), config.visualGrader);
     }
     if (config.modes.includes('elemental')) {
       config.elementalAddon = path.join(scratch, 'elemental-addon');
-      cpSync(path.join(repo, 'scripts/benchmark/elemental/addon'), config.elementalAddon, { recursive: true });
+      cpSync(path.join(harness, 'elemental', 'addon'), config.elementalAddon, { recursive: true });
     }
     try {
       config.bases = prepareFixtures(config, scratch, suiteOutput, env);
@@ -524,7 +525,8 @@ async function runSuite(config, env, output, state, publish) {
                 result.discarded = execution <= config.retries && !invalidModel;
                 if (!result.discarded) result.outcome = 'setup-error';
               }
-              console.log(`  ${result.outcome}${result.seconds === undefined ? '' : ` in ${result.seconds.toFixed(1)}s`}${
+              const verdict = result.outcome === 'setup-error' ? `setup-error (${result.technicalOutcome})` : result.outcome;
+              console.log(`  ${verdict}${result.seconds === undefined ? '' : ` in ${result.seconds.toFixed(1)}s`}${
                 result.discarded ? ' (discarded, retrying with a fresh project)' : ''}`);
               state.results.push(result);
               publish();
@@ -538,8 +540,13 @@ async function runSuite(config, env, output, state, publish) {
       }
     }
   } finally {
-    if (path.dirname(scratch) === temp && path.basename(scratch).startsWith('godot-benchmark-')) {
-      rmSync(scratch, { recursive: true, force: true, maxRetries: 6, retryDelay: 200 });
+    try {
+      if (path.dirname(scratch) === temp && path.basename(scratch).startsWith('godot-benchmark-')) {
+        rmSync(scratch, { recursive: true, force: true, maxRetries: 6, retryDelay: 200 });
+      }
+    } catch (error) {
+      state.cleanupWarnings.push({ suite: config.suite, directory: scratch, error: error.message });
+      console.warn(`Fixture cleanup incomplete. Retained ${scratch} (${error.code ?? error.message}).`);
     }
   }
 }
@@ -578,7 +585,7 @@ async function main() {
     projects: Object.fromEntries(config.matrix.map(({ suite, modes, cases }) => [suite, { modes, cases }])),
     planned: config.verify ? 0 : config.matrix.reduce((sum, { modes, cases }) =>
       sum + modes.length * cases.length * config.reasoning.length * config.attempts, 0),
-    fixtureSeconds: 0, results: [],
+    fixtureSeconds: 0, results: [], cleanupWarnings: [],
   };
   const publish = (status = 'running', error) => writeReport(output, {
     ...state, sourceRevision: state.projects.elemental?.sourceRevision,
@@ -593,12 +600,13 @@ async function main() {
         env, output, state, publish);
     }
     const hasSetupError = state.results.some(result => result.outcome === 'setup-error');
-    const summary = publish(config.verify ? 'verified' : hasSetupError ? 'setup-error' : 'complete');
+    const status = hasSetupError ? 'setup-error' : state.cleanupWarnings.length ? 'cleanup-error' : config.verify ? 'verified' : 'complete';
+    const summary = publish(status);
     if (!config.verify) {
       console.table(summary.map(({ suite, mode, reasoning, scored, passes, discardedRuns, setupErrors, medianScoredSeconds }) =>
         ({ suite, mode, reasoning, scored, passes, discardedRuns, setupErrors, medianScoredSeconds })));
     }
-    if (hasSetupError) process.exitCode = 1;
+    if (hasSetupError || state.cleanupWarnings.length) process.exitCode = 1;
   } catch (error) {
     publish('setup-error', error.message);
     throw error;
