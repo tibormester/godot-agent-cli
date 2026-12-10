@@ -8,6 +8,8 @@ const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_WARNING_MS = 0;
 const IDLE_FRAME_ALLOWANCE_MS = 34;
 const PHYSICS_FRAME_ALLOWANCE_MS = 17;
+const DEFAULT_CONDITION_SECONDS = 5;
+const MAX_CONDITION_SECONDS = 60;
 
 function parseDurationMs(value, label) {
   if (value == null || value === '') {
@@ -73,13 +75,16 @@ function numberAfter(tokens, flag, coerce) {
 
 function settleAllowanceMs(tokens = []) {
   if (!Array.isArray(tokens)) return 0;
+  const conditionSeconds = tokens[0] === 'wait'
+    ? Math.min(numberAfter(tokens, '--within', Number) ?? DEFAULT_CONDITION_SECONDS, MAX_CONDITION_SECONDS)
+    : 0;
+  const conditionMs = Math.round(conditionSeconds * 1000);
   const seconds = numberAfter(tokens, '--time', Number);
-  if (seconds != null) return Math.round(seconds * 1000);
+  if (seconds != null) return conditionMs + Math.round(seconds * 1000);
   const physicsFrames = numberAfter(tokens, '--physics', (v) => parseInt(v, 10));
-  if (physicsFrames != null) return physicsFrames * PHYSICS_FRAME_ALLOWANCE_MS;
+  if (physicsFrames != null) return conditionMs + physicsFrames * PHYSICS_FRAME_ALLOWANCE_MS;
   const idleFrames = numberAfter(tokens, '--ticks', (v) => parseInt(v, 10));
-  if (idleFrames != null) return idleFrames * IDLE_FRAME_ALLOWANCE_MS;
-  return 0;
+  return conditionMs + (idleFrames ?? 0) * IDLE_FRAME_ALLOWANCE_MS;
 }
 
 function withAllowance(base, allowanceMs) {
@@ -96,7 +101,7 @@ function warningHandler(opts) {
   return (elapsedMs, info = {}) => {
     if (!opts.json) {
       const allowance = Number(info.settleAllowanceMs || 0);
-      const suffix = allowance > 0 ? ` (includes ${allowance}ms requested settle allowance)` : '';
+      const suffix = allowance > 0 ? ` (includes ${allowance}ms requested wait allowance)` : '';
       process.stderr.write(`warning: command still running after ${Math.round(elapsedMs)}ms${suffix}\n`);
     }
   };

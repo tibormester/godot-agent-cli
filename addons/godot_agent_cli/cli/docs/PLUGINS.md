@@ -41,6 +41,7 @@ Call `server.registry.register(module, name, handler, meta)` once per command.
 | `meta.help` | One line describing the result or action. |
 | `meta.target` | `game` for gameplay, `editor` for editor operations, or `auto` for a command that works in either process. Automatic routing prefers a running game. |
 | `meta.args` | An array of argument definitions with `name`, `type`, `required`, optional `default`, and `help`. Supported types are `string`, `int`, `float`, `bool`, and `json`. |
+| `meta.examples` | Optional array of argument strings used as examples in CLI help. Omit the verb itself from each string. |
 | `meta.async` | Set to `true` when the handler awaits a frame, signal, or other asynchronous operation. |
 | `meta.result_type` | Optional Godot Variant type for successful results. For example, `TYPE_DICTIONARY` makes a missing dictionary a `handler_error`. Omit it for commands that can return several types, including `null`. |
 | `meta.dashboard_hues` | Optional array of hue angles from 0 to 359, one per word of the command name in the trace dashboard. Use `null` for an automatically assigned hue. For `mygame inventory inspect`, `[260, 165, null]` gives `mygame` and `mygame inventory` shared colors and leaves the action color automatic. |

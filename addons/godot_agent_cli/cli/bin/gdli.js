@@ -9,6 +9,7 @@ const { fetchRegistry, matchVerb, findInstance, targetMode, clientErr } = requir
 const launch = require('../src/launch');
 const install = require('../src/install');
 const fmt = require('../src/format');
+const builtinVerbs = require('../docs/builtin-verbs.json');
 const timing = require('../src/timing');
 const traceStore = require('../src/trace-store');
 const { capturesParameters } = require('../src/trace-privacy');
@@ -26,7 +27,7 @@ const GLOBAL_VALUES = new Set(['--port', '--scene', '--godot', '--timeout', '--t
 const SERVER_SWITCHES = new Set(['--diff', '--ui', '--nodes', '--full', '--list', '--main',
   '--hold', '--release', '--clear', '--submit']);
 // Verb names are a low-cardinality grouping key. Unrecognized input stays in the command display.
-const KNOWN_HEADS = new Set([...META_VERBS, 'eval', 'inspect', 'click', 'drag', 'screenshot']);
+const KNOWN_HEADS = new Set([...META_VERBS, 'eval', 'inspect', 'click', 'drag', 'screenshot', 'wait']);
 const commandIndex = (() => {
   for (let i = 0; i < RAW_ARGS.length; i++) {
     if (GLOBAL_VALUES.has(RAW_ARGS[i])) i++;
@@ -250,41 +251,55 @@ async function withInstance(rest, opts, action, target) {
   }
 }
 
-async function handleHelp(rest, opts) {
-  const verbName = rest.join(' ');
-  note('connect', targetMode(opts));
-  const instance = await findInstance(opts);
+async function discoveryRegistry(opts, offlineOnly) {
+  const instance = offlineOnly ? null : await findInstance(opts);
   if (!instance) {
-    const mode = targetMode(opts);
-    if (mode) {
-      emitErr('no_instance', `${mode} instance not running (gdli launch)`, opts);
-      return 1;
-    }
     note('local', 'local');
-    fmt.printLine(fmt.STATIC_USAGE, opts.json, { usage: 'offline' });
-    return 0;
+    return { registry: builtinVerbs, offline: true };
   }
+  note('connect', instance.mode);
   const registry = await fetchRegistry(instance.port, tracedOptions(opts, instance.mode));
   note('lookup', instance.mode);
-  if (verbName) {
-    const v = registry.find((x) => x.name === verbName);
-    if (!v) {
-      emitErr('not_found', `unknown verb: ${verbName}`, opts);
-      return 1;
-    }
-    fmt.printLine(fmt.renderVerbHelp(v) + '\n\n' + fmt.UNIVERSAL_FLAGS, opts.json, v);
+  return { registry, offline: false };
+}
+
+async function handleHelp(rest, opts) {
+  const verbName = rest.filter(arg => arg !== '--offline').join(' ');
+  if (META_VERBS.has(verbName)) {
+    const [description, usage] = fmt.CLI_DETAILS[verbName];
+    const command = ['gdli', verbName, usage].filter(Boolean).join(' ');
+    note('local', 'local');
+    fmt.printLine(description + '\n\n  ' + command, opts.json, {
+      name: verbName, target: 'local', help: description, usage: command,
+    });
     return 0;
   }
-  fmt.printLine(fmt.renderRegistry(registry) + '\n\n' + fmt.UNIVERSAL_FLAGS, opts.json, registry);
+  const { registry, offline } = await discoveryRegistry(opts, rest.includes('--offline'));
+  if (verbName) {
+    const verb = registry.find(command => command.name === verbName);
+    if (verb) {
+      fmt.printLine(fmt.renderVerbHelp(verb) + '\n\n' + fmt.UNIVERSAL_FLAGS, opts.json, verb);
+      return 0;
+    }
+    const group = registry.filter(command => command.module === verbName || command.name.startsWith(verbName + ' '));
+    if (group.length) {
+      fmt.printLine(fmt.renderRegistry(group), opts.json, group);
+      return 0;
+    }
+    const fallback = offline ? ' Launch the game or editor to discover project verbs.' : '';
+    emitErr('not_found', `Unknown verb: ${verbName}. Run gdli verbs for available commands.${fallback}`, opts);
+    return 1;
+  }
+  const line = offline ? fmt.STATIC_USAGE + '\n\n' + fmt.renderRegistry(registry)
+    : fmt.renderRegistry(registry) + '\n\n' + fmt.UNIVERSAL_FLAGS;
+  fmt.printLine(line, opts.json, registry);
   return 0;
 }
 
-async function handleVerbs(opts) {
-  const registry = await withInstance(['verbs'], opts, (instance) => {
-    note('lookup', instance.mode);
-    return fetchRegistry(instance.port, tracedOptions(opts, instance.mode));
-  });
-  fmt.printLine(fmt.renderRegistry(registry), opts.json, registry);
+async function handleVerbs(rest, opts) {
+  const { registry, offline } = await discoveryRegistry(opts, rest.includes('--offline'));
+  const intro = offline ? 'Built-in verbs. Connect to a running game or editor to list project verbs.\n\n' : '';
+  fmt.printLine(intro + fmt.renderRegistry(registry), opts.json, registry);
   return 0;
 }
 
@@ -384,7 +399,7 @@ async function handleServerVerb(rest, opts) {
     const registry = await fetchRegistry(source.port, tracedOptions(opts, source.mode));
     const verb = matchVerb(registry, rest);
     if (!verb) {
-      throw Object.assign(clientErr(`unknown verb: ${rest.join(' ')}`), { traceCode: 'unknown_verb' });
+      throw Object.assign(clientErr(`Unknown verb: ${rest.join(' ')}. Run gdli verbs to see commands enabled in this session.`), { traceCode: 'unknown_verb' });
     }
     noteVerb(verb.name, verb.rest);
 
@@ -446,7 +461,7 @@ async function main() {
   traceStore.setIntent(trace, opts.intent, head === 'launch');
 
   if (head === 'help') return handleHelp(rest.slice(1), opts);
-  if (head === 'verbs') return handleVerbs(opts);
+  if (head === 'verbs') return handleVerbs(rest.slice(1), opts);
 
   if (head === 'launch') {
     note('launch', opts.inEditor || opts.editor ? 'editor' : 'game');

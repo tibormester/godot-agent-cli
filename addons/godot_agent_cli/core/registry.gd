@@ -67,6 +67,8 @@ func list_meta() -> Array:
 			"async": m.get("async", false),
 			"enabled": module_enabled(e["module"]),
 		}
+		if m.get("examples") is Array:
+			description["examples"] = m["examples"]
 		var hues: Variant = m.get("dashboard_hues")
 		if hues is Array:
 			description["dashboard_hues"] = hues

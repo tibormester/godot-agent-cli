@@ -15,7 +15,8 @@ var s
 func register_into(server) -> void:
 	s = server
 	s.registry.register("eval", "eval", _eval, {
-		"help": "run GDScript (expr / block / full file); `root`, `argv`, `gdli(\"…\")` in scope.",
+		"help": "Run GDScript in the selected game or editor and return its result. Use for a query or action the live verbs cannot express. root, argv, and gdli() are in scope.",
+		"examples": ["'root.get_child_count()'"],
 		"target": "auto",
 		"args": [
 			{"name": "code", "type": "string", "required": false, "default": "", "help": "GDScript, or @handle to run a saved macro"},
@@ -80,7 +81,7 @@ func _compile_and_run(code: String, argv: Array, entry: String) -> Variant:
 			script.source_code = "extends \"%s\"\nfunc %s():\n%s" % [EVAL_BASE, entry, body]
 	# Compile is implicit — the agent never thinks about the compiler; only a failure is surfaced.
 	if script.reload() != OK:
-		return s.err("handler_error", "GDScript compile error")
+		return s.err("handler_error", "Could not compile the GDScript. For a short query pass one quoted expression. For a script file, pass --file and define func run().")
 	var obj: Object = script.new()
 	if obj is Node:
 		s.add_child(obj)

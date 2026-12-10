@@ -7,32 +7,37 @@ var s
 func register_into(server) -> void:
 	s = server
 	s.registry.register("observe", "inspect", _inspect, {
-		"help": "read the scene snapshot (path -> type/script/props); mints an @eN ref per node.",
+		"help": "Read live nodes and their key properties. The result maps paths to node details and @refs. Use --ui to find visible controls or scene tree for hierarchy alone.",
+		"examples": ["--game --ui", "--editor --depth 2"],
 		"target": "auto",
 		"args": [
 			{"name": "--root", "type": "string", "required": false, "default": "", "help": "subtree root (path or @ref)"},
-			{"name": "--depth", "type": "int", "required": false, "default": -1, "help": "max depth (default: unbounded)"},
+			{"name": "--depth", "type": "int", "required": false, "default": -1, "help": "levels below root (unbounded by default); use 1 or 2 to start"},
 			{"name": "--nodes", "type": "bool", "required": false, "default": false, "help": "include scene nodes (default)"},
 			{"name": "--full", "type": "bool", "required": false, "default": false, "help": "all storage props (vs salient set)"},
 			{"name": "--ui", "type": "bool", "required": false, "default": false, "help": "only visible Controls, each with its screen rect (for click --ref)"},
 		],
 	})
 	s.registry.register("observe", "screenshot", _screenshot, {
-		"help": "capture the viewport (game) / edited sub-viewport (editor) as base64.",
+		"help": "Save an image of the game or editor viewport and report its path and dimensions. Use a windowed instance.",
+		"examples": ["--game --out after.webp", "--editor --format png --out scene.png"],
 		"target": "auto", "async": true,
 		"args": [
-			{"name": "--out", "type": "string", "required": false, "default": "", "help": "client writes the image here"},
+			{"name": "--out", "type": "string", "required": false, "default": "", "help": "output path (default gdli-screenshot.webp, or .png with --format png)"},
 			{"name": "--path", "type": "string", "required": false, "default": "", "help": "alias for --out"},
 			{"name": "--format", "type": "string", "required": false, "default": "webp", "help": "webp|png"},
 		],
 	})
 
 func _inspect(p: Dictionary) -> Variant:
-	var root = s.target_root()
-	if str(p.get("root", "")) != "":
-		root = s.resolve_node(str(p["root"]))
+	var root: Node = s.target_root()
 	if root == null:
-		return s.err("not_found", "no scene open / root not found")
+		return s.err("not_found", "No current scene. Open a scene in the editor or start the game, then inspect that instance.")
+	var subtree := str(p.get("root", ""))
+	if not subtree.is_empty():
+		root = s.resolve_node(subtree)
+		if root == null:
+			return s.err("not_found", "Subtree %s was not found. Run gdli inspect --depth 2 for paths and fresh @refs in this instance." % subtree)
 	var depth := int(p.get("depth", -1))
 	if depth < 0:
 		depth = 1 << 30
@@ -89,7 +94,7 @@ func _screenshot(p: Dictionary) -> Variant:
 	else:
 		img = s.get_viewport().get_texture().get_image()
 	if img == null:
-		return s.err("handler_error", "failed to capture viewport")
+		return s.err("handler_error", "Could not capture the viewport. Use a windowed instance with a rendered scene and try again.")
 	var buf: PackedByteArray
 	if fmt == "png":
 		buf = img.save_png_to_buffer()
