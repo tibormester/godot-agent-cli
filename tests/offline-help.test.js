@@ -28,5 +28,5 @@ test('offline CLI discovery uses the bundled catalog without starting Godot', (t
   assert.equal(run('help', 'status').target, 'local');
 
   // Explicit offline discovery does not probe even when asked about an explicit port.
-  assert.deepEqual(run('verbs', '--offline', '--port', '1'), verbs);
+  assert.deepEqual(run('verbs', '--offline', '--headless', '--port', '1'), verbs);
 });

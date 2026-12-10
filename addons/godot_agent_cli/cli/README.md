@@ -124,7 +124,7 @@ Saved expressions live in the project’s `.gdli/handles/`. Use `gdli eval --lis
 
 ## Find commands and extensions
 
-Run `gdli verbs` to list commands, `gdli help input` to list an area, or `gdli help <verb>` for arguments and examples. The built-in catalog works with Godot closed. With an editor or game open, the commands use its live registry, including enabled project verbs. Add `--offline` to use the built-in catalog without connecting or `--json` for machine-readable output.
+Run `gdli verbs` to list commands, `gdli help input` to list an area, or `gdli help <verb>` for arguments and examples. The built-in catalog works with Godot closed. With an editor or game open, the commands use its live registry, including enabled project verbs. Use `gdli verbs --headless` to discover project verbs through a one-shot headless game when Godot is closed. Add `--offline` to use the built-in catalog without connecting or `--json` for machine-readable output.
 
 Run `gdli traces dashboard` and open **Documentation** to read the bundled guides and browse commands by module. Expand a command to see its arguments and edit or run its example. The bottom chevron opens a persistent shell in the project directory. Use Enter to send a command. GDLI commands in the shell use the dashboard’s named GDLI session.
 

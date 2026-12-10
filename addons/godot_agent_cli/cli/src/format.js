@@ -8,7 +8,7 @@ const CLI_DETAILS = {
   logs: ['Read recent Godot process output in the current session.', '[--tail N] [--game|--editor]'],
   install: ['Copy the bundled add-on to a Godot project.', '[PROJECT]'],
   help: ['Show available commands or the help for a specific command.', '[COMMAND] [--offline]', ''],
-  verbs: ['List built-in verbs offline and enabled project verbs when a Godot instance is connected.', '[--offline]', ''],
+  verbs: ['List built-in verbs offline and enabled project verbs when Godot is connected. Use --headless for one-shot project discovery.', '[--offline|--headless]', ''],
 };
 
 function printOk(data, json, env, showData) {

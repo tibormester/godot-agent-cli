@@ -303,7 +303,16 @@ async function handleHelp(rest, opts) {
 }
 
 async function handleVerbs(rest, opts) {
-  const { registry, offline } = await discoveryRegistry(opts, rest.includes('--offline'));
+  const offlineOnly = rest.includes('--offline');
+  if (opts.headless && !offlineOnly) {
+    const registry = await withInstance(['verbs'], opts, (instance) => {
+      note('lookup', instance.mode);
+      return fetchRegistry(instance.port, tracedOptions(opts, instance.mode));
+    });
+    fmt.printLine(fmt.renderRegistry(registry), opts.json, registry);
+    return 0;
+  }
+  const { registry, offline } = await discoveryRegistry(opts, offlineOnly);
   const intro = offline ? 'Built-in verbs. Connect to a running game or editor to list project verbs.\n\n' : '';
   fmt.printLine(intro + fmt.renderRegistry(registry), opts.json, registry);
   return 0;
